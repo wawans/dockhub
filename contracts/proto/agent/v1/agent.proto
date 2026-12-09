@@ -1,0 +1,382 @@
+syntax = "proto3";
+
+package dockhub.agent.v1;
+
+option go_package = "github.com/wawans/dockhub/services/agent/pkg/protocol/agentv1;agentv1";
+
+// Protocol version 1 contract between dockhub-hub (Control Plane) and dockhub-agent (Worker/Builder).
+
+service NodeService {
+  rpc ControlChannel(stream AgentEvent) returns (stream HubCommand);
+  rpc PushMetrics(MetricsBatch) returns (Ack);
+  rpc SyncInventory(SyncInventoryRequest) returns (InventorySnapshot);
+  rpc PruneResources(PruneRequest) returns (PruneResult);
+  rpc UpgradeAgent(UpgradeAgentRequest) returns (Ack);
+}
+
+service WorkloadService {
+  rpc BuildImage(BuildImageRequest) returns (stream LogChunk);
+  rpc DeployProcess(DeployProcessRequest) returns (stream LogChunk);
+  rpc CommitSwitch(CommitSwitchRequest) returns (Ack);
+  rpc DeployComposeStack(DeployComposeRequest) returns (stream LogChunk);
+  rpc UpdateContainerResources(UpdateContainerResourcesRequest) returns (Ack);
+  rpc ManageDockerObject(ManageDockerObjectRequest) returns (ManageDockerObjectResponse);
+}
+
+service StreamService {
+  rpc StreamLogs(LogStreamRequest) returns (stream LogChunk);
+  rpc ExecTerminal(stream TerminalInput) returns (stream TerminalOutput);
+}
+
+service OpsService {
+  rpc ListDatabases(ListDatabasesRequest) returns (ListDatabasesResponse);
+  rpc RunBackup(RunBackupRequest) returns (stream LogChunk);
+  rpc RunRestore(RunRestoreRequest) returns (stream LogChunk);
+  rpc TestS3Connection(S3Config) returns (TestResult);
+  rpc RunScheduledTask(RunScheduledTaskRequest) returns (stream LogChunk);
+}
+
+message Ack {
+  bool ok = 1;
+  string message = 2;
+}
+
+message LogChunk {
+  string command_id = 1;
+  int64 timestamp_unix_ms = 2;
+  string stream = 3; // "stdout" | "stderr" | "system"
+  bytes data = 4;    // Already scrubbed by agent secret redactor
+  bool done = 5;
+  int32 exit_code = 6;
+  map<string, string> result_meta = 7; // e.g., image_digest, bound_port, snapshot_id, checksum_sha256
+}
+
+// --- NodeService Messages ---
+
+message AgentEvent {
+  string node_id = 1;
+  int64 timestamp_unix_ms = 2;
+  oneof payload {
+    Heartbeat heartbeat = 3;
+    DockerLifecycleEvent docker_event = 4;
+    CommandStatusEvent command_status = 5;
+  }
+}
+
+message Heartbeat {
+  string agent_version = 1;
+  string docker_version = 2;
+  string architecture = 3; // "amd64" | "arm64"
+  bool supports_disk_quota = 4;
+  uint32 active_commands = 5;
+  uint64 uptime_seconds = 6;
+}
+
+message DockerLifecycleEvent {
+  string container_id = 1;
+  string action = 2; // "start" | "die" | "oom" | "health_status" | "stop" | "destroy"
+  string state = 3;
+  string health_status = 4;
+  int32 exit_code = 5;
+}
+
+message CommandStatusEvent {
+  string command_id = 1;
+  string status = 2; // "accepted" | "running" | "completed" | "failed"
+  string error_message = 3;
+  map<string, string> meta = 4;
+}
+
+message HubCommand {
+  string command_id = 1; // UUIDv7 idempotency key
+  string type = 2;       // "sync_inventory" | "cancel_command" | "ping"
+  bytes payload_json = 3;
+}
+
+message MetricsBatch {
+  string node_id = 1;
+  int64 timestamp_unix_ms = 2;
+  HostMetrics host = 3;
+  repeated ContainerMetrics containers = 4;
+}
+
+message HostMetrics {
+  float cpu_pct = 1;
+  uint64 mem_used_bytes = 2;
+  uint64 mem_total_bytes = 3;
+  uint64 disk_used_bytes = 4;
+  uint64 disk_total_bytes = 5;
+  uint64 net_rx_bps = 6;
+  uint64 net_tx_bps = 7;
+  float load_1m = 8;
+}
+
+message ContainerMetrics {
+  string docker_container_id = 1;
+  float cpu_pct = 2;
+  uint64 mem_used_bytes = 3;
+  uint64 mem_limit_bytes = 4;
+  uint64 net_rx_bps = 5;
+  uint64 net_tx_bps = 6;
+  uint64 blk_read_bps = 7;
+  uint64 blk_write_bps = 8;
+  uint64 disk_usage_bytes = 9; // Soft disk quota measurement
+}
+
+message SyncInventoryRequest {
+  bool include_disk_sizes = 1;
+}
+
+message InventorySnapshot {
+  repeated ContainerInfo containers = 1;
+  repeated VolumeInfo volumes = 2;
+  repeated NetworkInfo networks = 3;
+}
+
+message ContainerInfo {
+  string docker_container_id = 1;
+  string name = 2;
+  string image = 3;
+  string state = 4;
+  string health_status = 5;
+  uint32 bound_tailnet_port = 6;
+  uint64 disk_usage_bytes = 7;
+  map<string, string> labels = 8;
+}
+
+message VolumeInfo {
+  string name = 1;
+  string driver = 2;
+  string mountpoint = 3;
+  uint64 size_bytes = 4;
+  bool is_in_use = 5;
+}
+
+message NetworkInfo {
+  string docker_network_id = 1;
+  string name = 2;
+  string driver = 3;
+  string subnet = 4;
+  bool is_in_use = 5;
+}
+
+message PruneRequest {
+  string command_id = 1;
+  bool prune_images = 2;
+  bool prune_volumes = 3;
+  bool prune_networks = 4;
+  bool prune_build_cache = 5;
+}
+
+message PruneResult {
+  uint64 bytes_reclaimed = 1;
+  uint32 items_removed = 2;
+}
+
+message UpgradeAgentRequest {
+  string command_id = 1;
+  string target_version = 2;
+  string download_url = 3;
+  string sha256_checksum = 4;
+}
+
+// --- WorkloadService Messages ---
+
+message ResourceLimits {
+  int32 cpu_millicores = 1;
+  int32 memory_mb = 2;
+  int32 memory_swap_mb = 3;
+  int32 pids_limit = 4;
+  int32 disk_limit_mb = 5;
+  int32 log_max_size_mb = 6;
+  int32 log_max_files = 7;
+  string restart_policy = 8; // "unless-stopped" | "always" | "on-failure" | "no"
+}
+
+message BuildImageRequest {
+  string command_id = 1;
+  string repo_url = 2;
+  string git_ref = 3;
+  string root_directory = 4; // Default "/" (Monorepo support)
+  string build_type = 5;     // "laravel_preset" | "railpack" | "dockerfile"
+  map<string, string> build_config = 6;
+  map<string, string> build_secrets = 7; // Passed via BuildKit --secret, scrubbed from logs
+  string git_auth_token = 8;
+  string git_ssh_private_key = 9;
+  string output_image_tag = 10;
+  string target_platform = 11; // "linux/amd64" | "linux/arm64"
+  bool push_to_registry = 12;
+  RegistryAuth registry_auth = 13;
+  ResourceLimits build_limits = 14;
+}
+
+message RegistryAuth {
+  string registry_url = 1;
+  string username = 2;
+  string password = 3;
+}
+
+message DeployProcessRequest {
+  string command_id = 1;
+  string application_id = 2;
+  string process_id = 3;
+  string image_ref = 4;
+  RegistryAuth registry_auth = 5;
+  string docker_network = 6;
+  repeated string command = 7;
+  map<string, string> env_vars = 8;
+  repeated string secret_values = 9; // Registered for log redaction
+  uint32 container_port = 10;
+  bool bind_tailnet_port = 11;
+  string bind_ip = 12; // Node mesh private_ip
+  string healthcheck_cmd = 13;
+  ResourceLimits limits = 14;
+  map<string, string> labels = 15;
+  repeated string volumes = 16;
+  string release_command = 17; // Executed once on primary placement before swap
+}
+
+message CommitSwitchRequest {
+  string command_id = 1;
+  string new_container_id = 2;
+  string old_container_id = 3;
+  repeated string prune_image_tags = 4; // Excess releases beyond max_retained_releases
+}
+
+message DeployComposeRequest {
+  string command_id = 1;
+  string stack_id = 2;
+  string action = 3; // "up" | "pull" | "restart" | "stop" | "down"
+  string compose_yaml = 4;
+  map<string, string> env_vars = 5;
+  repeated string secret_values = 6;
+  string bind_ip = 7;
+  bool remove_volumes = 8; // Must default false
+}
+
+message UpdateContainerResourcesRequest {
+  string command_id = 1;
+  string docker_container_id = 2;
+  ResourceLimits limits = 3; // Applied in-place via Docker ContainerUpdate API
+}
+
+message ManageDockerObjectRequest {
+  string command_id = 1;
+  string object_type = 2; // "container" | "volume" | "network"
+  string action = 3;      // "start" | "stop" | "restart" | "remove" | "inspect" | "create"
+  string target_id = 4;
+  bytes options_json = 5;
+}
+
+message ManageDockerObjectResponse {
+  bool ok = 1;
+  bytes payload_json = 2;
+}
+
+// --- StreamService Messages ---
+
+message LogStreamRequest {
+  string docker_container_id = 1;
+  bool follow = 2;
+  int32 tail = 3;
+  string since = 4;
+  bool timestamps = 5;
+  repeated string secret_values = 6;
+}
+
+message TerminalInput {
+  oneof input {
+    TerminalStart start = 1;
+    bytes stdin_data = 2;
+    TerminalResize resize = 3;
+  }
+}
+
+message TerminalStart {
+  string target_kind = 1; // "container" | "host"
+  string docker_container_id = 2;
+  repeated string shell_cmd = 3; // e.g. ["/bin/sh"]
+  uint32 cols = 4;
+  uint32 rows = 5;
+}
+
+message TerminalResize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message TerminalOutput {
+  bytes data = 1;
+  bool closed = 2;
+  int32 exit_code = 3;
+}
+
+// --- OpsService Messages ---
+
+message S3Config {
+  string endpoint_url = 1;
+  string region = 2;
+  string bucket = 3;
+  string prefix = 4;
+  bool path_style = 5;
+  string access_key = 6;
+  string secret_key = 7;
+  string restic_password = 8;
+}
+
+message TestResult {
+  bool ok = 1;
+  string message = 2;
+  int64 latency_ms = 3;
+}
+
+message ListDatabasesRequest {
+  string docker_container_id = 1;
+  string db_engine = 2; // "postgres" | "mysql" | "mariadb" | "mongodb"
+  string username = 3;
+  string password = 4;
+}
+
+message ListDatabasesResponse {
+  repeated string databases = 1;
+}
+
+message RunBackupRequest {
+  string command_id = 1;
+  string target_type = 2;    // "db_container" | "volume" | "stack" | "control_plane"
+  string target_ref = 3;     // Container ID or Volume name
+  string backup_engine = 4;  // "pg_dump" | "mysqldump" | "mongodump" | "redis_rdb" | "restic_volume"
+  repeated string database_names = 5;
+  string db_username = 6;
+  string db_password = 7;
+  bool use_local_temp_buffer = 8;
+  string pre_hook = 9;
+  string post_hook = 10;
+  S3Config s3 = 11;
+  string object_key_prefix = 12;
+  repeated string secret_values = 13;
+}
+
+message RunRestoreRequest {
+  string command_id = 1;
+  string target_type = 2;
+  string target_ref = 3;
+  string backup_engine = 4;
+  string artifact_format = 5; // "dump_zst" | "sql_zst" | "restic_snapshot"
+  string object_key_or_snapshot_id = 6;
+  string target_database_name = 7; // Supports restore-to-new DB
+  string db_username = 8;
+  string db_password = 9;
+  S3Config s3 = 10;
+  repeated string secret_values = 11;
+}
+
+message RunScheduledTaskRequest {
+  string command_id = 1;
+  string execution_mode = 2; // "docker_exec" | "ephemeral_container"
+  string target_container_or_image = 3;
+  repeated string command = 4;
+  map<string, string> env_vars = 5;
+  repeated string secret_values = 6;
+  int32 timeout_seconds = 7;
+}
