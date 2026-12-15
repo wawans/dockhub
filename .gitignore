@@ -32,6 +32,8 @@ apps/api/bootstrap/cache/*
 apps/api/public/hot
 apps/api/public/storage
 apps/api/.phpunit.result.cache
+apps/api/database/*.sqlite
+apps/api/database/*.sqlite3
 
 # Node / React / Vite (apps/web)
 node_modules/
@@ -51,8 +53,10 @@ services/agent/dist/
 *.out
 coverage.txt
 
-# Local Dev & Backups
+# Local Dev, Staging & Backups
 .dockhub-local/
+deploy/docker-compose.staging.yml
+deploy/docker-compose.*.local.yml
 *.dump
 *.sql.gz
 *.sql.zst

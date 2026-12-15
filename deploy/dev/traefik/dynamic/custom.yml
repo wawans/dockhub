@@ -1,0 +1,8 @@
+# Custom Traefik dynamic configuration (hot-reloaded automatically)
+# Define custom middlewares under http.middlewares.<name> to expose them as <name>@file
+http:
+  middlewares:
+    dockhub-dev-headers:
+      headers:
+        customResponseHeaders:
+          X-Powered-By: "Dockhub"

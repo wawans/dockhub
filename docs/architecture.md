@@ -104,10 +104,16 @@ Dockhub strictly uses **1-Hop routing** (never 2-Hop double Traefik) and does **
 * Available for worker nodes with a Public IP and `enable_direct_edge = true` (intended for very high-traffic custom domains that should bypass the Control Plane hop).
 * Worker runs a local Traefik v3 synced with the same Dynamic HTTP Provider; Cloudflare DNS points the domain's `A` record directly to the worker's Public IP.
 
-### 5.3 Domain, SSL & Traefik Route Management
-* **Cluster Wildcard Domains:** Encrypted Cloudflare API Token, ACME DNS-01 cert status/expiry, force-renew button.
+### 5.3 Domain, SSL & Full Traefik Management
+* **Cluster Wildcard Domains:** Supports native Traefik v3 ACME DNS-01 across multi-provider DNS presets (Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Porkbun, OVH, Custom DNS-01, or Manual/HTTP-01) using Traefik's built-in `acme.json` (`0600`) — zero custom `go-acme/lego` duplication in `dockhub-hub`.
 * **Application & Custom Domains:** Multi-domain per app/Compose service, primary domain + `www` redirect, DNS verification status (`pending`/`verified`/`ssl_active`/`error`), optional Custom SSL cert/key upload.
-* **Traefik Middleware Controls:** Path-based routing, Force HTTPS, StripPrefix, Basic Auth, IP Allowlist, Rate Limit, Max Request Body Size, Custom Headers/CORS, WebSocket/gRPC pass-through, Healthcheck path, and Sticky Sessions.
+* **Reusable Middleware Library (`traefik_middlewares`) + `custom.yml` Auto-Discovery:** Full CRUD for configurable Force HTTPS, Rate Limit (`average`/`burst`/`period`), Max Request Body Size, IP Allowlist (CIDRs), Basic Auth, StripPrefix, and Custom Headers/CORS synced dynamically via `providers.http`. In addition, any custom middleware declared under `http.middlewares.*` in `custom.yml` (`providers.file`) is automatically discovered, surfaced in `Domains → Middlewares` with a `custom.yml` badge, selectable in `Add / Edit Domain`, and emitted with the required cross-provider `@file` suffix (e.g., `custom-security-headers@file`) — with live orphan-reference warnings if an in-use middleware is removed from `custom.yml`.
+* **Full Traefik Config & Environment Editor (Sudo Mode + Explicit Risk Acknowledgement):**
+  * **Auto-Generated Dynamic (`providers.http`):** Live read-only Traefik YAML synthesized from Domains & Middlewares.
+  * **Static Config (`traefik.yml`):** Full editable YAML (entrypoints, ACME `certificatesResolvers` including ACME contact email initialized by `install-manager.sh`, providers, logs) with `Reset to Default`, automatic `.bak` backup on save, and `Restart Required` status.
+  * **Custom Dynamic Config (`custom.yml`, `providers.file`):** Admin-editable YAML for custom routers/services/middlewares/TLS options, hot-reloaded with zero downtime.
+  * **Traefik Environment Variables (`.env.traefik`, `0600`):** Masked UI editor (Form/Text view) with DNS-01 provider presets and OS security key blocklist (`PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DOCKER_HOST`).
+  * **Safe Restart & Recovery:** UI **`Restart Traefik`** button (15-minute Sudo Mode) triggers the restricted host `systemd` helper executing `dockhub traefik restart` (never mounting `/var/run/docker.sock` inside `dockhub-api`). Failed static edits can be recovered anytime via **`dockhub traefik rollback`** on the Control Plane host.
 
 ---
 
@@ -214,7 +220,7 @@ To avoid CLI fragmentation, `services/agent` compiles cleanly into **3 focused b
 1. **`dockhub-agent`** — Worker/Builder `systemd` daemon (`enroll`, `run`, `status`).
 2. **`dockhub-hub`** — Control Plane internal gRPC/WS daemon running inside `docker-compose.prod.yml`.
 3. **`dockhub`** — Single unified CLI binary serving both:
-   * **Control Plane Host Operations (`dockhub server ...`):** `init-admin`, `reset-password [--reset-2fa]`, `update --version=vX.Y.Z` (detached 6-step updater), `health`, `restore --from-s3`.
+   * **Control Plane Host Operations (`dockhub server ...` & `dockhub traefik ...`):** `server init-admin`, `server reset-password [--reset-2fa]`, `server restart [service]`, `server update --version=vX.Y.Z` (detached 6-step updater), `server health`, `server restore --from-s3`, `traefik restart` (recreate Control Plane Traefik container with latest `traefik.yml` & `.env.traefik`), `traefik rollback` (restore `.bak` static config/env and restart Traefik).
    * **Developer Remote CLI (Milestone 7, via PAT):** `login`, `deploy`, `logs -f`, `exec`, `nodes ls`, `env set`.
 
 ### 11.3 Web UI Self-Update (`dockhub server update` — 6 Steps)

@@ -34,6 +34,10 @@ service OpsService {
   rpc RunRestore(RunRestoreRequest) returns (stream LogChunk);
   rpc TestS3Connection(S3Config) returns (TestResult);
   rpc RunScheduledTask(RunScheduledTaskRequest) returns (stream LogChunk);
+  rpc ListVolumeFiles(ListVolumeFilesRequest) returns (ListVolumeFilesResponse);
+  rpc DownloadVolumeFile(DownloadVolumeFileRequest) returns (stream FileChunk);
+  rpc UploadVolumeFile(stream UploadVolumeFileRequest) returns (Ack);
+  rpc MutateVolumeFile(MutateVolumeFileRequest) returns (Ack);
 }
 
 message Ack {
@@ -131,6 +135,7 @@ message InventorySnapshot {
   repeated ContainerInfo containers = 1;
   repeated VolumeInfo volumes = 2;
   repeated NetworkInfo networks = 3;
+  repeated DockerImageInfo images = 4;
 }
 
 message ContainerInfo {
@@ -150,6 +155,7 @@ message VolumeInfo {
   string mountpoint = 3;
   uint64 size_bytes = 4;
   bool is_in_use = 5;
+  repeated string attached_containers = 6;
 }
 
 message NetworkInfo {
@@ -158,6 +164,21 @@ message NetworkInfo {
   string driver = 3;
   string subnet = 4;
   bool is_in_use = 5;
+  bool internal_only = 6;
+  repeated string attached_containers = 7;
+}
+
+message DockerImageInfo {
+  string docker_image_id = 1;
+  string repository = 2;
+  string tag = 3;
+  string digest = 4;
+  uint64 size_bytes = 5;
+  string architecture = 6;
+  bool is_in_use = 7;
+  bool is_dangling = 8;
+  repeated string used_by_containers = 9;
+  int64 created_unix = 10;
 }
 
 message PruneRequest {
@@ -262,8 +283,8 @@ message UpdateContainerResourcesRequest {
 
 message ManageDockerObjectRequest {
   string command_id = 1;
-  string object_type = 2; // "container" | "volume" | "network"
-  string action = 3;      // "start" | "stop" | "restart" | "remove" | "inspect" | "create"
+  string object_type = 2; // "container" | "volume" | "network" | "image"
+  string action = 3;      // "start" | "pause" | "unpause" | "stop" | "restart" | "remove" | "inspect" | "create" | "connect" | "disconnect" | "pull"
   string target_id = 4;
   bytes options_json = 5;
 }
@@ -379,4 +400,50 @@ message RunScheduledTaskRequest {
   map<string, string> env_vars = 5;
   repeated string secret_values = 6;
   int32 timeout_seconds = 7;
+}
+
+// --- Volume Content Browser Messages (Sandboxed to Volume Mountpoint) ---
+
+message VolumeFileEntry {
+  string name = 1;
+  string path = 2;
+  string kind = 3; // "dir" | "file"
+  uint64 size_bytes = 4;
+  string permissions = 5;
+  int64 modified_unix_ms = 6;
+}
+
+message ListVolumeFilesRequest {
+  string volume_name = 1;
+  string path = 2; // Relative to volume root, e.g. "/"
+}
+
+message ListVolumeFilesResponse {
+  repeated VolumeFileEntry entries = 1;
+}
+
+message DownloadVolumeFileRequest {
+  string volume_name = 1;
+  string path = 2;
+}
+
+message FileChunk {
+  bytes data = 1;
+  bool eof = 2;
+}
+
+message UploadVolumeFileRequest {
+  string command_id = 1;
+  string volume_name = 2;
+  string path = 3; // Target file path relative to volume root
+  bytes data = 4;
+  bool eof = 5;
+}
+
+message MutateVolumeFileRequest {
+  string command_id = 1;
+  string volume_name = 2;
+  string action = 3;   // "mkdir" | "rename" | "delete"
+  string path = 4;     // Relative path inside volume root
+  string new_path = 5; // Required when action == "rename"
 }

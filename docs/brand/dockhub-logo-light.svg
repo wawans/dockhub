@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="48" viewBox="0 0 220 48" fill="none">
+  <title>Dockhub Logo (Light Surface)</title>
+  <g transform="translate(0, 4) scale(1.25)">
+    <rect width="32" height="32" rx="7.5" fill="#09090B" />
+    <rect x="7" y="6.2" width="5.1" height="19.6" rx="1.8" fill="#FAFAFA" />
+    <path d="M14.2 7.8C14.2 6.916 14.916 6.2 15.8 6.2H17.2C22.06 6.2 25.5 9.48 25.5 13.5C25.5 14.273 24.873 14.9 24.1 14.9H15.8C14.916 14.9 14.2 14.184 14.2 13.3V7.8Z" fill="#3B82F6" />
+    <path d="M14.2 18.7C14.2 17.816 14.916 17.1 15.8 17.1H24.1C24.873 17.1 25.5 17.727 25.5 18.5C25.5 22.52 22.06 25.8 17.2 25.8H15.8C14.916 25.8 14.2 25.084 14.2 24.2V18.7Z" fill="#FAFAFA" />
+  </g>
+  <text
+    x="54"
+    y="32.5"
+    fill="#09090B"
+    font-family="'Figtree', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="25"
+    font-weight="700"
+    letter-spacing="-0.03em"
+  >Dockhub</text>
+</svg>

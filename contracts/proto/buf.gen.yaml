@@ -1,0 +1,10 @@
+version: v2
+plugins:
+  - remote: buf.build/protocolbuffers/go
+    out: services/agent/pkg/protocol/agentv1
+    opt:
+      - module=github.com/wawans/dockhub/services/agent/pkg/protocol/agentv1
+  - remote: buf.build/grpc/go
+    out: services/agent/pkg/protocol/agentv1
+    opt:
+      - module=github.com/wawans/dockhub/services/agent/pkg/protocol/agentv1

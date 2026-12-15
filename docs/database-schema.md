@@ -24,6 +24,7 @@
 | `id` | `uuid PK` | UUIDv7 |
 | `name` | `varchar(120)` | Display name |
 | `email` | `varchar(255) UNIQUE` | Lowercased email |
+| `avatar_url` | `text NULL` | Uploaded or OIDC-synced profile avatar URL |
 | `password_hash` | `text NULL` | Nullable for SSO-only accounts; required for Super Admin break-glass |
 | `two_factor_secret_encrypted` | `text NULL` | TOTP secret |
 | `two_factor_confirmed_at` | `timestamptz NULL` | |
@@ -87,6 +88,7 @@
 | `workspace_id` | `uuid NULL FK` | `NULL` = shared cluster pool; set = dedicated client node |
 | `name` | `varchar(120)` | |
 | `roles` | `jsonb` | `["runtime"]`, `["builder"]`, or `["runtime","builder"]` |
+| `max_concurrent_builds` | `smallint` | Default `1` (applies when `"builder"` is in `roles`; enforced by agent BuildKit semaphore) |
 | `mesh_provider` | `varchar(32)` | `tailscale` \| `headscale` \| `custom` |
 | `private_ip` | `inet` | Mesh IP (Tailscale/Headscale/Custom WireGuard/LAN) |
 | `public_ip` | `inet NULL` | Optional public IP |
@@ -103,20 +105,20 @@
 | `created_at`, `updated_at`, `deleted_at` | `timestamptz` | |
 
 ### `node_enrollment_tokens`
-* `id (uuid PK)`, `workspace_id (uuid NULL FK)`, `token_hash (text UNIQUE)`, `mesh_provider (varchar)`, `preset_roles (jsonb)`, `expires_at (timestamptz)`, `used_at (timestamptz NULL)`, `created_by (uuid FK -> users.id)`, `created_at`, `updated_at`.
+* `id (uuid PK)`, `workspace_id (uuid NULL FK)`, `token_hash (text UNIQUE)`, `mesh_provider (varchar)`, `preset_roles (jsonb)`, `preset_max_concurrent_builds (smallint DEFAULT 1)`, `max_uses (int DEFAULT 1)` (`1` = single-use default; `>1` or `NULL` = reusable multi-node token), `uses_count (int DEFAULT 0)`, `revoked_at (timestamptz NULL)`, `expires_at (timestamptz)`, `used_at (timestamptz NULL)`, `created_by (uuid FK -> users.id)`, `created_at`, `updated_at`.
 
 ### `container_registries`
 * `id (uuid PK)`, `workspace_id (uuid FK)`, `name (varchar)`, `registry_url (text)`, `username (varchar NULL)`, `password_encrypted (text NULL)`, `is_managed_zot (boolean)` (true if 1-click Zot on a worker/builder node), `managed_node_id (uuid NULL FK -> nodes.id)`, `is_default_cluster_registry (boolean)`, `created_at`, `updated_at`.
 
 ### `resource_plans`
-* `id (uuid PK)`, `workspace_id (uuid NULL FK)` (`NULL` = global preset), `name (varchar)`, `slug (varchar)`, `cpu_millicores (int)` (e.g. `500` = 0.5 vCPU), `memory_mb (int)`, `memory_swap_mb (int)`, `pids_limit (int)` (default `256`), `disk_limit_mb (int NULL)`, `log_max_size_mb (int)` (default `20`), `log_max_files (smallint)` (default `3`), `is_default (boolean)`, `created_at`, `updated_at`.
+* `id (uuid PK)`, `workspace_id (uuid NULL FK)` (`NULL` = global preset), `name (varchar)`, `slug (varchar)`, `cpu_millicores (int NULL)` (e.g. `500` = 0.5 vCPU; `NULL` = Unlimited), `memory_mb (int NULL)` (`NULL` = Unlimited), `memory_swap_mb (int NULL)` (`NULL` = Unlimited), `pids_limit (int NULL)` (default `256`; `NULL` = Unlimited), `disk_limit_mb (int NULL)` (`NULL` = Unlimited), `log_max_size_mb (int)` (default `20`), `log_max_files (smallint)` (default `3`), `is_default (boolean DEFAULT false)`, `is_system (boolean DEFAULT false)` (protects built-in `Unlimited` plan from deletion), `created_at`, `updated_at`.
 
 ---
 
 ## 4. Domain 3 — Projects, Workloads, Placements & Git
 
 ### `git_connections`
-* `id (uuid PK)`, `workspace_id (uuid FK)`, `provider (varchar)` (`github_app` \| `ssh_key`), `name (varchar)`, `installation_id (varchar NULL)`, `private_key_encrypted (text)`, `public_key (text NULL)`, `webhook_secret_encrypted (text NULL)`, `created_at`, `updated_at`.
+* `id (uuid PK)`, `workspace_id (uuid FK)`, `provider (varchar)` (`github_app` \| `ssh_key`), `name (varchar)`, `account_or_host (varchar)`, `app_id (varchar(64) NULL)`, `app_slug (varchar(120) NULL)`, `html_url (varchar(255) NULL)`, `is_org (boolean DEFAULT false)`, `installation_id (varchar NULL)`, `credentials_encrypted (text NULL)` (encrypted JSON storing GitHub App PEM/secrets/client credentials or Ed25519 private key), `public_key_preview (text NULL)`, `status (varchar)` (`pending_registration` \| `pending_install` \| `connected` \| `error`), `last_error (text NULL)`, `created_at`, `updated_at`.
 
 ### `projects` & `environments`
 * **`projects`:** `id (uuid PK)`, `workspace_id (uuid FK)`, `name (varchar)`, `slug (varchar)`, `canvas_layout (jsonb)` (React Flow coordinates), `created_at`, `updated_at`, `deleted_at`. Unique `(workspace_id, slug)`.
@@ -130,7 +132,8 @@
 | `environment_id` | `uuid FK` | |
 | `build_node_id` | `uuid NULL FK -> nodes.id` | Optional explicit builder override; `NULL` uses role-based placement |
 | `name`, `slug` | `varchar(120)` | Unique `(environment_id, slug)` |
-| `source_type` | `varchar(16)` | `git` \| `image` |
+| `source_type` | `varchar(16)` | `git` \| `image` \| `compose` |
+| `git_connection_id` | `uuid NULL FK -> git_connections.id` | Optional Git App or SSH deploy key connection (`nullOnDelete`) |
 | `git_connection_id` | `uuid NULL FK` | |
 | `git_repo`, `git_branch` | `varchar` | |
 | `root_directory` | `varchar(255)` | Default `/` (Monorepo support) |
@@ -168,19 +171,24 @@
 * `id (uuid PK)`, `workspace_id (uuid FK)`, `target_type (varchar)` (`application` \| `stack`), `target_id (uuid)`, `build_node_id (uuid NULL FK -> nodes.id)`, `trigger (varchar)` (`manual` \| `git_push` \| `webhook` \| `rollback` \| `api`), `commit_sha (varchar(64) NULL)`, `commit_message (text NULL)`, `image_tag (text NULL)`, `image_digest (varchar(128) NULL)`, `status (varchar)` (`queued` \| `building` \| `pushing` \| `migrating` \| `deploying` \| `running` \| `failed` \| `rolled_back`), `is_pinned (boolean DEFAULT false)`, `pruned_at (timestamptz NULL)`, `log_path (text NULL)`, `started_at (timestamptz NULL)`, `finished_at (timestamptz NULL)`, `triggered_by (uuid NULL FK -> users.id)`, `created_at`, `updated_at`.
   * **Partial Index:** `(target_type, target_id, created_at DESC) WHERE pruned_at IS NULL` for fast retention pruning & active release lookup.
 
-### `containers`, `docker_volumes`, `docker_networks`
-* **`containers`:** `id (uuid PK)`, `node_id (uuid FK)`, `docker_container_id (varchar(64))`, `name (varchar)`, `managed_type (varchar NULL)` (`application_process` \| `stack_service`), `managed_id (uuid NULL)`, `image (text)`, `state (varchar)`, `health_status (varchar NULL)`, `bound_tailnet_port (int NULL)`, `disk_usage_bytes (bigint DEFAULT 0)`, `started_at (timestamptz NULL)`, `last_synced_at (timestamptz)`, `created_at`, `updated_at`.
+### `containers`, `docker_volumes`, `docker_networks` & `docker_images`
+* **`containers`:** `id (uuid PK)`, `node_id (uuid FK)`, `docker_container_id (varchar(64))`, `name (varchar)`, `managed_type (varchar NULL)` (`application_process` \| `stack_service`), `managed_id (uuid NULL)`, `image (text)`, `state (varchar)`, `health_status (varchar NULL)`, `restart_policy (varchar DEFAULT 'unless-stopped')`, `bound_tailnet_port (int NULL)`, `disk_usage_bytes (bigint DEFAULT 0)`, `started_at (timestamptz NULL)`, `last_synced_at (timestamptz)`, `created_at`, `updated_at`.
   * Unique `(node_id, docker_container_id)`.
   * Partial Unique Index `(node_id, bound_tailnet_port) WHERE bound_tailnet_port IS NOT NULL AND state = 'running'`.
 * **`docker_volumes`:** `id (uuid PK)`, `node_id (uuid FK)`, `name (varchar)`, `driver (varchar)`, `mountpoint (text)`, `size_bytes (bigint DEFAULT 0)`, `is_in_use (boolean)`, `managed_environment_id (uuid NULL FK)`, `last_synced_at (timestamptz)`, `created_at`, `updated_at`. Unique `(node_id, name)`.
 * **`docker_networks`:** `id (uuid PK)`, `node_id (uuid FK)`, `docker_network_id (varchar(64))`, `name (varchar)`, `driver (varchar)`, `subnet (cidr NULL)`, `is_managed (boolean)`, `is_in_use (boolean)`, `last_synced_at (timestamptz)`, `created_at`, `updated_at`. Unique `(node_id, docker_network_id)`.
+* **`docker_images`:** `id (uuid PK)`, `node_id (uuid FK)`, `docker_image_id (varchar(128))`, `repository (varchar)`, `tag (varchar)`, `digest (varchar(128) NULL)`, `size_bytes (bigint DEFAULT 0)`, `architecture (varchar(16))`, `is_in_use (boolean DEFAULT false)`, `is_dangling (boolean DEFAULT false)`, `containers_count (int DEFAULT 0)`, `created_on_host_at (timestamptz NULL)`, `last_synced_at (timestamptz)`, `created_at`, `updated_at`. Unique `(node_id, docker_image_id)`.
 
 ---
 
 ## 6. Domain 5 — Ingress (Domains, SSL & Traefik Routes)
 
 ### `cluster_domains`
-* `id (uuid PK)`, `workspace_id (uuid FK)`, `base_domain (varchar UNIQUE)` (e.g. `domain.com`), `is_wildcard (boolean DEFAULT true)`, `dns_provider (varchar)` (`cloudflare` \| `manual`), `cloudflare_zone_id (varchar NULL)`, `cloudflare_token_encrypted (text NULL)`, `ssl_status (varchar)`, `ssl_expires_at (timestamptz NULL)`, `is_default (boolean DEFAULT false)`, `created_at`, `updated_at`.
+* `id (uuid PK)`, `workspace_id (uuid FK)`, `base_domain (varchar UNIQUE)` (e.g. `domain.com`), `is_wildcard (boolean DEFAULT true)`, `dns_provider (varchar)` (`cloudflare` \| `route53` \| `digitalocean` \| `hetzner` \| `porkbun` \| `ovh` \| `custom_dns01` \| `manual`), `dns_zone_id (varchar NULL)`, `ssl_status (varchar)`, `ssl_expires_at (timestamptz NULL)`, `is_default (boolean DEFAULT false)`, `created_at`, `updated_at`.
+  * *Note: DNS-01 provider credentials live strictly in root-only `/opt/dockhub/.env.traefik` (`0600`) for native Traefik v3 ACME (`acme.json`) — never stored in `cluster_domains`.*
+
+### `traefik_middlewares`
+* `id (uuid PK)`, `workspace_id (uuid NULL FK)` (`NULL` = global reusable middleware), `name (varchar)`, `type (varchar)` (`redirect_https` \| `rate_limit` \| `max_body` \| `ip_allowlist` \| `basic_auth` \| `headers_cors` \| `strip_prefix`), `config (jsonb)` (secret fields such as Basic Auth password hashes stored hashed/encrypted), `is_system (boolean DEFAULT false)`, `created_at`, `updated_at`. Unique `(workspace_id, name)`.
 
 ### `domains`
 * `id (uuid PK)`, `workspace_id (uuid FK)`, `cluster_domain_id (uuid NULL FK)`, `target_type (varchar)` (`application` \| `stack`), `target_id (uuid)`, `target_service_name (varchar NULL)`, `hostname (varchar UNIQUE)`, `is_primary (boolean DEFAULT false)`, `redirect_to_primary (boolean DEFAULT false)`, `routing_mode (varchar)` (`edge_1hop` \| `direct_worker`), `cloudflare_proxied (boolean DEFAULT true)`, `cloudflare_record_id (varchar NULL)`, `dns_status (varchar)`, `ssl_mode (varchar)` (`wildcard` \| `acme_dns01` \| `acme_http01` \| `custom`), `ssl_status (varchar)`, `ssl_expires_at (timestamptz NULL)`, `custom_cert_encrypted (text NULL)`, `custom_key_encrypted (text NULL)`, `created_at`, `updated_at`.
@@ -192,8 +200,8 @@
 
 ## 7. Domain 6 — Hybrid Backups & Application Scheduler
 
-### `backup_destinations` *(6 S3 Presets)*
-* `id (uuid PK)`, `workspace_id (uuid FK)`, `name (varchar)`, `provider_preset (varchar)` (`custom` \| `aws` \| `b2` \| `r2` \| `oci` \| `minio`), `endpoint_url (text)`, `region (varchar)`, `bucket (varchar)`, `prefix (varchar DEFAULT '')`, `path_style (boolean DEFAULT false)`, `access_key_encrypted (text)`, `secret_key_encrypted (text)`, `restic_password_encrypted (text NULL)`, `last_tested_at (timestamptz NULL)`, `last_test_status (varchar NULL)`, `created_at`, `updated_at`.
+### `backup_destinations` *(6 S3 Presets — Global or Workspace-Scoped)*
+* `id (uuid PK)`, `workspace_id (uuid NULL FK)` (`NULL` = global system S3 destination), `name (varchar)`, `provider_preset (varchar)` (`custom` \| `aws` \| `b2` \| `r2` \| `oci` \| `minio`), `endpoint_url (text)`, `region (varchar)`, `bucket (varchar)`, `prefix (varchar DEFAULT '')`, `path_style (boolean DEFAULT false)`, `access_key_encrypted (text)`, `secret_key_encrypted (text)`, `restic_password_encrypted (text NULL)`, `is_default (boolean DEFAULT false)`, `last_tested_at (timestamptz NULL)`, `last_test_status (varchar NULL)`, `created_at`, `updated_at`.
 
 ### `backup_policies`, `backup_policy_destinations` & `backup_runs`
 * **`backup_policies`:** `id (uuid PK)`, `workspace_id (uuid FK)`, `node_id (uuid NULL FK)`, `name (varchar)`, `target_type (varchar)` (`db_container` \| `volume` \| `stack` \| `control_plane`), `target_ref (varchar)`, `backup_engine (varchar)` (`pg_dump` \| `mysqldump` \| `mongodump` \| `redis_rdb` \| `restic_volume`), `db_config_encrypted (text NULL)` (selected DB names / override credentials), `use_local_temp_buffer (boolean DEFAULT false)`, `cron_expression (varchar NULL)`, `retention_gfs (jsonb)` (`{"daily":7,"weekly":4,"monthly":3}`), `max_retries (smallint DEFAULT 2)`, `pre_hook (text NULL)`, `post_hook (text NULL)`, `is_enabled (boolean DEFAULT true)`, `created_at`, `updated_at`.

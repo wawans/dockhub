@@ -1,0 +1,9 @@
+# Local development Traefik v3 dynamic configuration.
+# In production, Traefik polls the Laravel Control Plane HTTP provider (/internal/traefik/config).
+http:
+  routers:
+    dockhub-dev-health:
+      rule: "Path(`/traefik-dev-ping`)"
+      entryPoints:
+        - web
+      service: noop@internal

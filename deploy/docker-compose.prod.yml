@@ -1,0 +1,173 @@
+# Dockhub Control Plane — Production Docker Compose Stack
+# Architectural Invariants:
+#   - Control Plane stays clean: NEVER runs application builds or Zot registry layers.
+#   - Traefik v3 runs 1-Hop Dynamic HTTP Provider over private mesh + native ACME DNS-01 (`acme.json`).
+#   - Hub gRPC port 9443 binds strictly to the Control Plane private mesh IP (NEVER 0.0.0.0 public).
+#   - First Super Admin is bootstrapped ONLY via `install-manager.sh` / `dockhub server init-admin`.
+
+name: dockhub
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-dockhub}
+      POSTGRES_USER: ${DB_USERNAME:-dockhub}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in /opt/dockhub/.env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-dockhub} -d ${DB_DATABASE:-dockhub}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dockhub_internal
+
+  redis:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dockhub_internal
+
+  api:
+    image: ghcr.io/wawans/dockhub-api:${DOCKHUB_VERSION:-latest}
+    restart: unless-stopped
+    env_file:
+      - path: /opt/dockhub/.env
+        required: true
+    environment:
+      DOCKHUB_CA_CERT_PATH: /certs/ca.crt
+      DOCKHUB_CA_KEY_PATH: /certs/ca.key
+      DOCKHUB_HUB_INTERNAL_URL: http://hub:9444
+      DOCKHUB_HUB_MESH_ADDR: ${CONTROL_PLANE_MESH_IP:-127.0.0.1}:9443
+      DOCKHUB_TRAEFIK_DIR: /opt/dockhub/traefik
+      DOCKHUB_DOWNLOADS_DIR: /opt/dockhub/downloads
+    volumes:
+      - /opt/dockhub/traefik:/opt/dockhub/traefik
+      - /opt/dockhub/certs:/certs:ro
+      - /opt/dockhub/downloads:/opt/dockhub/downloads:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dockhub_internal
+
+  horizon:
+    image: ghcr.io/wawans/dockhub-api:${DOCKHUB_VERSION:-latest}
+    restart: unless-stopped
+    command: ["php", "artisan", "horizon"]
+    healthcheck:
+      disable: true
+    env_file:
+      - path: /opt/dockhub/.env
+        required: true
+    environment:
+      DOCKHUB_HUB_INTERNAL_URL: http://hub:9444
+      DOCKHUB_TRAEFIK_DIR: /opt/dockhub/traefik
+      DOCKHUB_DOWNLOADS_DIR: /opt/dockhub/downloads
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - dockhub_internal
+
+  scheduler:
+    image: ghcr.io/wawans/dockhub-api:${DOCKHUB_VERSION:-latest}
+    restart: unless-stopped
+    command: ["php", "artisan", "schedule:work"]
+    healthcheck:
+      disable: true
+    env_file:
+      - path: /opt/dockhub/.env
+        required: true
+    environment:
+      DOCKHUB_HUB_INTERNAL_URL: http://hub:9444
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - dockhub_internal
+
+  web:
+    image: ghcr.io/wawans/dockhub-web:${DOCKHUB_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - dockhub_internal
+
+  hub:
+    image: ghcr.io/wawans/dockhub-hub:${DOCKHUB_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      HUB_GRPC_ADDR: ":9443"
+      HUB_HTTP_ADDR: ":9444"
+      HUB_TLS_CERT: "/certs/hub.crt"
+      HUB_TLS_KEY: "/certs/hub.key"
+      HUB_CLIENT_CA: "/certs/ca.crt"
+      DOCKHUB_API_URL: "http://api:8000"
+      DOCKHUB_HUB_INTERNAL_SECRET: ${DOCKHUB_HUB_INTERNAL_SECRET:?DOCKHUB_HUB_INTERNAL_SECRET must be set}
+      DOCKHUB_ALLOWED_ORIGINS: ${DOCKHUB_ALLOWED_ORIGINS:?DOCKHUB_ALLOWED_ORIGINS must be set}
+    ports:
+      # Strictly bind Hub gRPC mTLS to the Control Plane private mesh IP (e.g. Tailscale 100.64.x.x)
+      - "${CONTROL_PLANE_MESH_IP:-127.0.0.1}:9443:9443"
+    volumes:
+      - /opt/dockhub/certs:/certs:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - dockhub_internal
+
+  traefik:
+    image: traefik:v3.3
+    restart: unless-stopped
+    env_file:
+      - path: /opt/dockhub/traefik/.env.traefik
+        required: false
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /opt/dockhub/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - /opt/dockhub/traefik/dynamic:/etc/traefik/dynamic:ro
+      - /opt/dockhub/letsencrypt:/letsencrypt
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+      hub:
+        condition: service_started
+    networks:
+      - dockhub_internal
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  dockhub_internal:
+    driver: bridge

@@ -1,0 +1,12 @@
+[Unit]
+Description=Dockhub Control Plane 6-Step Self-Updater
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=DOCKHUB_COMPOSE_FILE=/opt/dockhub/docker-compose.prod.yml
+ExecStart=/usr/local/bin/dockhub server update --version=latest
+StandardOutput=journal
+StandardError=journal

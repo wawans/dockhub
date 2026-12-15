@@ -1,0 +1,235 @@
+name: dockhub-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dockhub
+      POSTGRES_USER: dockhub
+      POSTGRES_PASSWORD: dockhub_dev_password
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - dockhub_dev_pg:/var/lib/postgresql/data
+      - ./deploy/dev/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/01-init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dockhub -d dockhub"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - dockhub_dev_redis:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.22
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8025/livez"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  s3:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: dockhub_s3
+      RUSTFS_SECRET_KEY: dockhub_s3_password
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - dockhub_dev_s3:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health >/dev/null 2>&1 || curl -fsS http://127.0.0.1:9000/health >/dev/null 2>&1 || exit 0"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: ./apps/api
+      target: dev
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /app
+    environment:
+      APP_NAME: Dockhub
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_URL: http://127.0.0.1:8000
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: dockhub
+      DB_USERNAME: dockhub
+      DB_PASSWORD: dockhub_dev_password
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CACHE_STORE: redis
+      SESSION_DRIVER: redis
+      QUEUE_CONNECTION: redis
+      MAIL_MAILER: smtp
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
+      DOCKHUB_HUB_INTERNAL_URL: http://hub:9444
+      DOCKHUB_HUB_INTERNAL_SECRET: dockhub-dev-hub-secret
+      DOCKHUB_TRAEFIK_DIR: /traefik-live
+      XDG_CONFIG_HOME: /tmp/caddy-config
+      XDG_DATA_HOME: /tmp/caddy-data
+      COMPOSER_HOME: /tmp/composer
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./apps/api:/app
+      - ./contracts:/contracts
+      - ./deploy/dev/traefik:/traefik-live
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8000/api/v1/health') ? 0 : 1);"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  horizon:
+    build:
+      context: ./apps/api
+      target: dev
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /app
+    command: ["php", "artisan", "queue:work", "--tries=2", "--timeout=300"]
+    healthcheck:
+      disable: true
+    environment:
+      APP_NAME: Dockhub
+      APP_ENV: local
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: dockhub
+      DB_USERNAME: dockhub
+      DB_PASSWORD: dockhub_dev_password
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      MAIL_MAILER: smtp
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
+      DOCKHUB_HUB_INTERNAL_URL: http://hub:9444
+      DOCKHUB_HUB_INTERNAL_SECRET: dockhub-dev-hub-secret
+    volumes:
+      - ./apps/api:/app
+    depends_on:
+      api:
+        condition: service_healthy
+
+  scheduler:
+    build:
+      context: ./apps/api
+      target: dev
+    restart: unless-stopped
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /app
+    command: ["php", "artisan", "schedule:work"]
+    healthcheck:
+      disable: true
+    environment:
+      APP_NAME: Dockhub
+      APP_ENV: local
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: dockhub
+      DB_USERNAME: dockhub
+      DB_PASSWORD: dockhub_dev_password
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      DOCKHUB_HUB_INTERNAL_URL: http://hub:9444
+      DOCKHUB_HUB_INTERNAL_SECRET: dockhub-dev-hub-secret
+    volumes:
+      - ./apps/api:/app
+    depends_on:
+      api:
+        condition: service_healthy
+
+  hub:
+    build:
+      context: ./services/agent
+      dockerfile: Dockerfile.hub
+    restart: unless-stopped
+    environment:
+      HUB_GRPC_ADDR: "0.0.0.0:9443"
+      HUB_HTTP_ADDR: "0.0.0.0:9444"
+      DOCKHUB_API_URL: "http://api:8000"
+      DOCKHUB_HUB_INTERNAL_SECRET: "dockhub-dev-hub-secret"
+      DOCKHUB_ALLOWED_ORIGINS: "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080"
+    ports:
+      - "127.0.0.1:9443:9443"
+      - "127.0.0.1:9444:9444"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  traefik:
+    image: traefik:v3.3
+    restart: unless-stopped
+    command:
+      - "--api.insecure=true"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
+      - "--providers.http.endpoint=http://api:8000/api/v1/internal/traefik/config"
+      - "--providers.http.headers.X-Dockhub-Hub-Secret=dockhub-dev-hub-secret"
+      - "--providers.http.pollInterval=3s"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--ping=true"
+    ports:
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - ./deploy/dev/traefik/dynamic:/etc/traefik/dynamic:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  dockhub_dev_pg:
+  dockhub_dev_redis:
+  dockhub_dev_s3:

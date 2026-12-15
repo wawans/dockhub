@@ -25,6 +25,7 @@ dockhub/
 ├── docs/
 │   ├── STATE.md                # Living session handoff snapshot
 │   ├── TASKS.md                # Structured task backlog with IDs & DoD
+│   ├── production-readiness-plan.md # MVP v1.0 hardening blueprint (Milestone 6B)
 │   ├── architecture.md         # Full system architecture
 │   ├── design-system.md        # Self-contained UI tokens & Tailwind breakpoints
 │   ├── database-schema.md      # PostgreSQL schema specification
@@ -74,5 +75,8 @@ Each milestone delivers an **end-to-end testable slice** across API, UI, and Age
    * GitHub App + SSH Deploy Keys, Monorepo `root_directory` & `watch_paths`, Railpack + **Laravel First-Class Preset (FrankenPHP default + PHP-FPM/Nginx option, Web + Queue + Scheduler)**, Role-Based Build Placement, opt-in 1-click Zot on Worker/Builder, Zero-Downtime rollout, One-Click Rollback, and `max_retained_releases` Image Retention.
 6. **Milestone 6 — Fault-Tolerant Backups, Scheduler, SMTP/Alerting, Canvas & Self-Update**
    * Multi/Custom S3 (6 presets), Hybrid Streaming DB Backups + Restic Volumes + 6-layer fault-tolerance + One-Click Download/Restore, Application Cron & System Scheduler Monitor, 6 SMTP presets + multi-channel alerting, Audit Logs viewer, Visual Infrastructure Canvas (`@xyflow/react`), `install-manager.sh` wizard, and 6-step Web UI Self-Updater (`dockhub server update`).
-7. **Milestone 7 — Post-MVP Roadmap**
+   * **Milestone 6B — MVP Production Hardening & Release Readiness (`M6B-01` – `M6B-11`):** Security P0 lockdown, CI green, replacement of remaining runtime stubs, self-contained fresh-VPS production installer/packaging, clean-VPS E2E smoke test (`v1.0.0-rc.1`), and lightweight Milestone 7 future-proof contract hygiene (see `docs/production-readiness-plan.md`).
+7. **Milestone 7 — Post-MVP Roadmap *(Deferred — Future-Proof Prep Only for v1.0)***
    * App Template Catalog (One-Click Open-Source Compose stacks), Multi-Node HA & Load Balancing UI (`application_placements`), Dynamic Custom Role Builder UI, Remote Developer CLI subcommands on `dockhub` (`login`, `deploy`, `logs`, `exec`, `nodes`, `env`), Preview Environments, Volume File Browser, Log Drains, Safe-Pull vulnerability scanning, and authenticated MCP Server Endpoint.
+8. **Milestone 8 — Public Website, User Documentation, Operator Guides & Runbooks (`dockhubmesh.tech`)**
+   * Separate open-source website & documentation repository (`github.com/wawans/dockhub-website`, Astro 5 + Starlight + Tailwind CSS v4 on Cloudflare Pages at `https://dockhubmesh.tech`, Apache-2.0) paired with root `README.md` & `LICENSE` in `wawans/dockhub`: Homepage/Landing Page, interactive OpenAPI 3.1 Explorer, CLI References, System Requirements, Firewall/DNS prerequisites, Control Plane installation (`install-manager.sh`), `Settings → General` & Multi-Node Tailscale/Headscale/WireGuard clustering, Worker Agent remote upgrades & uninstall, Application/Compose/Laravel/Traefik deployment guides, S3/Restic Backups & Break-Glass Recovery, Troubleshooting playbooks, Changelog (`v0.0.1`), and full Control Plane uninstall.

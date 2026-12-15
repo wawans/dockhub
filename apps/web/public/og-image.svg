@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <title>Dockhub — Self-Hosted Multi-Server Docker Control Plane</title>
+  <defs>
+    <pattern id="canvasDots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#27272A" />
+    </pattern>
+  </defs>
+  <rect width="1200" height="630" fill="#09090B" />
+  <rect width="1200" height="630" fill="url(#canvasDots)" opacity="0.85" />
+  <rect x="48" y="48" width="1104" height="534" rx="20" fill="#111113" stroke="#27272A" stroke-width="1.5" />
+
+  <!-- Top-left brand mark + wordmark -->
+  <g transform="translate(104, 128) scale(3)">
+    <rect width="32" height="32" rx="7.5" fill="#18181B" />
+    <rect x="0.35" y="0.35" width="31.3" height="31.3" rx="7.15" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.7" />
+    <rect x="7" y="6.2" width="5.1" height="19.6" rx="1.8" fill="#FAFAFA" />
+    <path d="M14.2 7.8C14.2 6.916 14.916 6.2 15.8 6.2H17.2C22.06 6.2 25.5 9.48 25.5 13.5C25.5 14.273 24.873 14.9 24.1 14.9H15.8C14.916 14.9 14.2 14.184 14.2 13.3V7.8Z" fill="#3B82F6" />
+    <path d="M14.2 18.7C14.2 17.816 14.916 17.1 15.8 17.1H24.1C24.873 17.1 25.5 17.727 25.5 18.5C25.5 22.52 22.06 25.8 17.2 25.8H15.8C14.916 25.8 14.2 25.084 14.2 24.2V18.7Z" fill="#FAFAFA" />
+  </g>
+
+  <text
+    x="228"
+    y="194"
+    fill="#FAFAFA"
+    font-family="'Figtree', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="68"
+    font-weight="700"
+    letter-spacing="-0.03em"
+  >Dockhub</text>
+
+  <text
+    x="104"
+    y="302"
+    fill="#E4E4E7"
+    font-family="'Figtree', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="38"
+    font-weight="600"
+    letter-spacing="-0.02em"
+  >Self-Hosted Multi-Server Docker Control Plane</text>
+
+  <text
+    x="104"
+    y="356"
+    fill="#A1A1AA"
+    font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="22"
+    font-weight="400"
+  >Visual infrastructure workflows, private mesh clustering, automated Traefik ingress, and S3 backups.</text>
+
+  <!-- Feature pills -->
+  <g transform="translate(104, 424)">
+    <rect x="0" y="0" width="212" height="44" rx="8" fill="#18181B" stroke="#27272A" stroke-width="1" />
+    <circle cx="22" cy="22" r="5" fill="#34D399" />
+    <text x="38" y="27" fill="#FAFAFA" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="500">Multi-Node Mesh</text>
+
+    <rect x="228" y="0" width="222" height="44" rx="8" fill="#18181B" stroke="#27272A" stroke-width="1" />
+    <circle cx="250" cy="22" r="5" fill="#3B82F6" />
+    <text x="266" y="27" fill="#FAFAFA" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="500">Zero-Downtime</text>
+
+    <rect x="466" y="0" width="224" height="44" rx="8" fill="#18181B" stroke="#27272A" stroke-width="1" />
+    <circle cx="488" cy="22" r="5" fill="#3B82F6" />
+    <text x="504" y="27" fill="#FAFAFA" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="500">Traefik v3 SSL</text>
+
+    <rect x="706" y="0" width="206" height="44" rx="8" fill="#18181B" stroke="#27272A" stroke-width="1" />
+    <circle cx="728" cy="22" r="5" fill="#34D399" />
+    <text x="744" y="27" fill="#FAFAFA" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="500">S3 &amp; Restic</text>
+  </g>
+</svg>

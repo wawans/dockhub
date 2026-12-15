@@ -1,0 +1,9 @@
+[tools]
+php = "8.4"
+node = "22"
+go = "1.24"
+buf = "latest"
+
+[env]
+APP_ENV = "local"
+VITE_USE_MOCKS = "false"
