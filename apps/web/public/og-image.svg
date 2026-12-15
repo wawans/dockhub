@@ -45,7 +45,7 @@
     font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
     font-size="22"
     font-weight="400"
-  >Visual infrastructure workflows, private mesh clustering, automated Traefik ingress, and S3 backups.</text>
+  >Every Docker server, one control plane — connected over a private mTLS mesh.</text>
 
   <!-- Feature pills -->
   <g transform="translate(104, 424)">

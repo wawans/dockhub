@@ -41,6 +41,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
+            deploy/install-manager.sh
             services/agent/dist/dockhub-agent-linux-amd64
             services/agent/dist/dockhub-agent-linux-arm64
             services/agent/dist/dockhub-linux-amd64
