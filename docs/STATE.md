@@ -3,11 +3,11 @@
 > **Purpose:** Single-page live handoff snapshot so any agent, model, or machine can resume development immediately without relying on chat history. Keep this file concise and up to date at the end of every work session.
 
 ## Snapshot
-- **Last Updated:** 2026-12-15
+- **Last Updated:** 2026-12-16
 - **Active Milestone:** **Milestone 6B — MVP Production Hardening & Release Readiness (`M6B-01` – `M6B-11`: 10/11 `[x]`, `M6B-10` `[~]` awaiting user-authorized push & clean-VPS live smoke test)** *(Blueprint: `docs/production-readiness-plan.md`)*
 - **Current Phase:** **All local MVP code, security, runtime, packaging, frontend hardening, M7 future-proof hygiene, AND Milestone 8 Public Website + Documentation (`dockhubmesh.tech`) COMPLETE & VERIFIED.** Ready for user-authorized `git push` on both `dockhub` and `dockhub-website`, GitHub Actions CI run, Cloudflare Pages connection, `v0.0.1` open-source release tag, and clean-VPS smoke test.
 - **Scope Guardrail:** Strictly capped at **Milestone 6 (`v0.0.1` Open Source Release)** + **Milestone 8 (`dockhubmesh.tech` Website & Docs)**. **Milestone 7** remains restricted to lightweight future-proof prep only (`M6B-11` complete).
-- **Active Branch:** `main` (never pushed without explicit user instruction)
+- **Active Branch:** `fix/deploy-git-build-payload-timeout` (off `main`; never pushed without explicit user instruction)
 - **Repository:** `github.com/wawans/dockhub` (`git@github.com:wawans/dockhub.git`) · Website: `github.com/wawans/dockhub-website` (sibling repo `../dockhub-website`, domain `https://dockhubmesh.tech`)
 - **Repository Status:** Open Source — **Apache-2.0** (`LICENSE`), starting at **`v0.0.1`**
 
@@ -215,7 +215,8 @@
     - **Verified (`dockhub-website`):** `npm run verify` passed 100% (`astro check`: 15 files, 0 errors/warnings; `biome check`: 0 issues; `astro build`: 44 HTML pages in 4.14s; Pagefind v1.6.0: 40 docs pages / 2,285 words indexed; `verify-dist.mjs`: 11 required artifacts & **0 broken internal links**).
 
 ## In Progress
-- **`M6B-10` (External Release & Clean-VPS Smoke Test — requires explicit user authorization & live VPS):** All local code, live staging E2E fixes, Milestone 8 website/docs, and automated verification gates are 100% complete and passing on local `main`.
+- **`M6B-12` done on branch `fix/deploy-git-build-payload-timeout` (not pushed):** Live smoke test on `panel.dockhubmesh.tech` (3 OCI nodes, Tailscale) found that Git builds failed for every app without build-time env vars (`build_secrets` encoded as `[]`) and every build > 15s (hub discarded `timeout_seconds` > 300 and fell back to 15s). Fixed in `apps/api/app/Domains/Deployments/Jobs/ExecuteDeploymentJob.php`, `services/agent/internal/agent/{json_map.go,runner.go}`, `services/agent/internal/hub/{command_timeout.go,server.go}` with regression tests. Verified: `go vet ./...`, `go test -race ./...`, Pint, Larastan (changed file), full Pest 34/34.
+- **`M6B-10` (External Release & Clean-VPS Smoke Test):** Live cluster is up; remaining live blockers tracked as `M6B-13` (Zot over HTTP), `M6B-14` (Git app port fixed at 8080), `M6B-15` (start command / health gating / defaults).
 
 ## Blockers / Open Decisions
 - **None in code.** Remaining actions require explicit user action:
@@ -225,9 +226,9 @@
 - Never run `git push` without explicit user instruction.
 
 ## Next Concrete Action
-1. Review local commits in `dockhub` and `dockhub-website`, then push when ready.
-2. Tag `v0.0.1` and execute the `M6B-10` clean-VPS smoke test following `https://dockhubmesh.tech/docs/getting-started/installation/`.
-3. **Resume Prompt for Next Session / Agent:** *"Read `AGENTS.md`, `docs/STATE.md`, `docs/TASKS.md`, and `docs/production-readiness-plan.md`, then assist with `v0.0.1` push/release, Cloudflare Pages setup, or `M6B-10` clean-VPS verification."*
+1. Review and merge `fix/deploy-git-build-payload-timeout` (Squash & Merge), then cut a patch release (e.g. `v0.0.2`) so `panel.dockhubmesh.tech` picks up the API + hub + agent fixes (agents must be updated too).
+2. Fix `M6B-13` (Zot TLS / insecure-registries) and `M6B-14` (application port) next — both block first-time Git deploys across nodes.
+3. **Resume Prompt for Next Session / Agent:** *"Read `AGENTS.md`, `docs/STATE.md`, `docs/TASKS.md`, then continue with `M6B-13`/`M6B-14` from the live smoke-test findings."*
 
 ## Environment Notes
 - Target runtimes: PHP `8.4`, Node `22`, Go `1.24+`, PostgreSQL `17`, Redis `7` / Valkey `8`, Traefik `v3`.

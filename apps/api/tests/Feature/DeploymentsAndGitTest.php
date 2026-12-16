@@ -395,6 +395,8 @@ it('persists build_config paths and executes git compose and git buildkit deploy
                 'url' => $request->url(),
                 'type' => $data['type'] ?? '',
                 'payload' => $data['payload'] ?? [],
+                'raw' => (string) $request->body(),
+                'timeout_seconds' => $data['timeout_seconds'] ?? null,
             ];
             if (($data['type'] ?? '') === 'git_build_image') {
                 return Http::response([
@@ -494,6 +496,12 @@ it('persists build_config paths and executes git compose and git buildkit deploy
     expect($dispatched[0]['payload']['dockerfile_path'])->toBe('docker/Dockerfile');
     expect($dispatched[0]['payload']['push_to_registry'])->toBeTrue();
     expect($dispatched[0]['payload']['output_image_tag'])->toStartWith('100.64.0.70:5000/');
+    // Regression: an app without build-time env vars must send build_secrets as a JSON object ({}),
+    // never as a JSON array ([]), which the Go agent cannot decode into map[string]string.
+    expect($dispatched[0]['raw'])->toContain('"build_secrets":{}');
+    expect($dispatched[0]['raw'])->not->toContain('"build_secrets":[]');
+    // Long-running build keeps its full timeout budget (the hub clamps rather than discarding values above 300s).
+    expect($dispatched[0]['timeout_seconds'])->toBe(540);
     expect($dispatched[1]['type'])->toBe('deploy_app');
     expect($dispatched[1]['url'])->toContain($runtimeNode->id);
     expect($dispatched[1]['payload']['skip_pull'])->toBeFalse();
