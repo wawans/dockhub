@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Dockhub Control Plane Installer (`install-manager.sh`)
-# - Self-contained fresh-VPS installer into /opt/dockhub with strict 0600 permissions for secrets & certs.
+# - Safe for both `curl -fsSL ... | sudo bash` (reads interactive prompts from /dev/tty) and direct execution.
+# - Self-contained fresh-VPS installer into /opt/dockhub with strict permissions for secrets & certs.
 # - Auto-generates ECDSA P-256 Internal CA & Hub mTLS server certificate covering CONTROL_PLANE_MESH_IP.
 # - Configures Traefik v3 (directory provider + panel.yml + authenticated HTTP provider).
 # - Downloads & SHA-256 verifies `dockhub` CLI and worker agent binaries into /opt/dockhub/downloads.
@@ -11,108 +12,208 @@ set -euo pipefail
 DOCKHUB_DIR="${DOCKHUB_DIR:-/opt/dockhub}"
 DOCKHUB_VERSION="${DOCKHUB_VERSION:-latest}"
 DOCKHUB_REPO="${DOCKHUB_REPO:-wawans/dockhub}"
+CHECKSUMS_FILE=""
+TTY_INPUT=""
 
-if [[ "${EUID}" -ne 0 ]]; then
-  echo "Please run install-manager.sh as root (sudo)." >&2
-  exit 1
-fi
+cleanup() {
+  if [[ -n "${CHECKSUMS_FILE:-}" ]]; then
+    rm -f "${CHECKSUMS_FILE}"
+  fi
+}
+trap cleanup EXIT
 
-ARCH="$(uname -m)"
-case "${ARCH}" in
-  x86_64|amd64) GOARCH="amd64" ;;
-  aarch64|arm64) GOARCH="arm64" ;;
-  *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;;
-esac
+detect_tty() {
+  if [[ -t 0 ]]; then
+    TTY_INPUT="/dev/stdin"
+  elif ( : </dev/tty ) 2>/dev/null; then
+    TTY_INPUT="/dev/tty"
+  else
+    TTY_INPUT=""
+  fi
+}
 
-for bin in curl openssl; do
-  if ! command -v "${bin}" >/dev/null 2>&1; then
-    echo "Required tool '${bin}' is not installed. Please install it first." >&2
+require_tty() {
+  if [[ -z "${TTY_INPUT}" ]]; then
+    echo "ERROR: Interactive input requires a controlling terminal (/dev/tty)." >&2
+    echo "       Run this installer in an interactive SSH/terminal session, or download and run it directly:" >&2
+    echo "       curl -fsSL https://raw.githubusercontent.com/${DOCKHUB_REPO}/main/deploy/install-manager.sh -o install-manager.sh && sudo bash install-manager.sh" >&2
     exit 1
   fi
-done
+}
 
-echo "==> Preparing Dockhub Control Plane directory: ${DOCKHUB_DIR}"
-mkdir -p \
-  "${DOCKHUB_DIR}/traefik/dynamic" \
-  "${DOCKHUB_DIR}/letsencrypt" \
-  "${DOCKHUB_DIR}/certs" \
-  "${DOCKHUB_DIR}/downloads" \
-  "${DOCKHUB_DIR}/backups" \
-  "${DOCKHUB_DIR}/systemd"
-chmod 700 "${DOCKHUB_DIR}/certs" "${DOCKHUB_DIR}/letsencrypt" "${DOCKHUB_DIR}/backups"
-touch "${DOCKHUB_DIR}/letsencrypt/acme.json"
-chmod 600 "${DOCKHUB_DIR}/letsencrypt/acme.json"
+prompt_line() {
+  local __var_name="$1"
+  local __prompt="$2"
+  local __default="${3:-}"
+  local __val=""
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "==> Docker Engine not found. Installing Docker..."
-  curl -fsSL https://get.docker.com | sh
-fi
+  require_tty
+  if ! IFS= read -r -p "${__prompt}" __val <"${TTY_INPUT}"; then
+    echo "" >&2
+    echo "ERROR: Input aborted." >&2
+    exit 1
+  fi
+  # Trim leading/trailing whitespace and carriage returns
+  __val="$(printf '%s' "${__val}" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  if [[ -z "${__val}" ]]; then
+    __val="${__default}"
+  fi
+  printf -v "${__var_name}" '%s' "${__val}"
+}
 
-if [[ "${DOCKHUB_VERSION}" == "latest" ]]; then
-  RELEASE_BASE_URL="https://github.com/${DOCKHUB_REPO}/releases/latest/download"
-  RAW_REF="main"
-else
-  RELEASE_BASE_URL="https://github.com/${DOCKHUB_REPO}/releases/download/${DOCKHUB_VERSION}"
-  RAW_REF="${DOCKHUB_VERSION}"
-fi
+prompt_secret() {
+  local __var_name="$1"
+  local __prompt="$2"
+  local __val=""
 
-# Fetch production compose & updater systemd unit if not already present locally
-if [[ ! -f "${DOCKHUB_DIR}/docker-compose.prod.yml" ]]; then
-  echo "==> Downloading docker-compose.prod.yml (${RAW_REF})..."
-  curl -fsSL "https://raw.githubusercontent.com/${DOCKHUB_REPO}/${RAW_REF}/deploy/docker-compose.prod.yml" \
-    -o "${DOCKHUB_DIR}/docker-compose.prod.yml"
-fi
-if [[ ! -f "${DOCKHUB_DIR}/systemd/dockhub-updater.service" ]]; then
-  curl -fsSL "https://raw.githubusercontent.com/${DOCKHUB_REPO}/${RAW_REF}/deploy/systemd/dockhub-updater.service" \
-    -o "${DOCKHUB_DIR}/systemd/dockhub-updater.service" || true
-fi
+  require_tty
+  if ! IFS= read -r -s -p "${__prompt}" __val <"${TTY_INPUT}"; then
+    echo "" >&2
+    echo "ERROR: Input aborted." >&2
+    exit 1
+  fi
+  printf '\n'
+  __val="$(printf '%s' "${__val}" | tr -d '\r')"
+  printf -v "${__var_name}" '%s' "${__val}"
+}
 
-# Download & SHA-256 verify dockhub CLI and worker agent binaries for /downloads
-echo "==> Fetching release checksums & binaries from ${RELEASE_BASE_URL}..."
-CHECKSUMS_FILE="$(mktemp)"
-trap 'rm -f "${CHECKSUMS_FILE}"' EXIT
-if curl -fsSL "${RELEASE_BASE_URL}/checksums.txt" -o "${CHECKSUMS_FILE}" 2>/dev/null; then
-  verify_and_install() {
-    local name="$1"
-    local dest="$2"
-    local expected
-    expected="$(awk -v f="${name}" '$2 == f || $2 == ("*" f) {print tolower($1); exit}' "${CHECKSUMS_FILE}")"
-    if [[ -z "${expected}" ]]; then
-      echo "==> Warning: ${name} missing from checksums.txt, skipping." >&2
-      return 1
+sanitize_domain() {
+  printf '%s' "$1" \
+    | tr -d '\r' \
+    | tr '[:upper:]' '[:lower:]' \
+    | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s#^https\?://##; s#/.*##; s#:[0-9]*$##'
+}
+
+is_valid_domain() {
+  local d="$1"
+  [[ -n "${d}" && "${d}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$ ]]
+}
+
+is_valid_ip() {
+  local ip="$1"
+  if [[ "${ip}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    local o1="${BASH_REMATCH[1]}" o2="${BASH_REMATCH[2]}" o3="${BASH_REMATCH[3]}" o4="${BASH_REMATCH[4]}"
+    (( o1 <= 255 && o2 <= 255 && o3 <= 255 && o4 <= 255 ))
+    return $?
+  fi
+  # Basic IPv6 literal check (hex digits and colons, at least two colons)
+  if [[ "${ip}" == *:*:* && "${ip}" =~ ^[0-9a-fA-F:]+$ ]]; then
+    return 0
+  fi
+  return 1
+}
+
+read_env_value() {
+  local file="$1"
+  local key="$2"
+  (grep -E "^${key}=" "${file}" || true) | head -n1 | cut -d= -f2- | tr -d '\r'
+}
+
+main() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    echo "Please run install-manager.sh as root (sudo)." >&2
+    exit 1
+  fi
+
+  detect_tty
+
+  ARCH="$(uname -m)"
+  case "${ARCH}" in
+    x86_64|amd64) GOARCH="amd64" ;;
+    aarch64|arm64) GOARCH="arm64" ;;
+    *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;;
+  esac
+
+  for bin in curl openssl; do
+    if ! command -v "${bin}" >/dev/null 2>&1; then
+      echo "Required tool '${bin}' is not installed. Please install it first." >&2
+      exit 1
     fi
-    local tmp
-    tmp="$(mktemp)"
-    if curl -fsSL "${RELEASE_BASE_URL}/${name}" -o "${tmp}"; then
-      local actual
-      actual="$(sha256sum "${tmp}" | awk '{print tolower($1)}')"
-      if [[ "${actual}" != "${expected}" ]]; then
-        rm -f "${tmp}"
-        echo "ERROR: SHA-256 mismatch for ${name} (expected ${expected}, got ${actual})" >&2
-        exit 1
+  done
+
+  echo "==> Preparing Dockhub Control Plane directory: ${DOCKHUB_DIR}"
+  mkdir -p \
+    "${DOCKHUB_DIR}/traefik/dynamic" \
+    "${DOCKHUB_DIR}/letsencrypt" \
+    "${DOCKHUB_DIR}/certs" \
+    "${DOCKHUB_DIR}/downloads" \
+    "${DOCKHUB_DIR}/backups" \
+    "${DOCKHUB_DIR}/systemd"
+  chmod 700 "${DOCKHUB_DIR}/letsencrypt" "${DOCKHUB_DIR}/backups"
+  chown root:65532 "${DOCKHUB_DIR}/certs"
+  chmod 750 "${DOCKHUB_DIR}/certs"
+  touch "${DOCKHUB_DIR}/letsencrypt/acme.json"
+  chmod 600 "${DOCKHUB_DIR}/letsencrypt/acme.json"
+
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "==> Docker Engine not found. Installing Docker..."
+    curl -fsSL https://get.docker.com | sh
+  fi
+
+  if [[ "${DOCKHUB_VERSION}" == "latest" ]]; then
+    RELEASE_BASE_URL="https://github.com/${DOCKHUB_REPO}/releases/latest/download"
+    RAW_REF="main"
+  else
+    RELEASE_BASE_URL="https://github.com/${DOCKHUB_REPO}/releases/download/${DOCKHUB_VERSION}"
+    RAW_REF="${DOCKHUB_VERSION}"
+  fi
+
+  # Fetch production compose & updater systemd unit if not already present locally
+  if [[ ! -f "${DOCKHUB_DIR}/docker-compose.prod.yml" ]]; then
+    echo "==> Downloading docker-compose.prod.yml (${RAW_REF})..."
+    curl -fsSL "https://raw.githubusercontent.com/${DOCKHUB_REPO}/${RAW_REF}/deploy/docker-compose.prod.yml" \
+      -o "${DOCKHUB_DIR}/docker-compose.prod.yml"
+  fi
+  if [[ ! -f "${DOCKHUB_DIR}/systemd/dockhub-updater.service" ]]; then
+    curl -fsSL "https://raw.githubusercontent.com/${DOCKHUB_REPO}/${RAW_REF}/deploy/systemd/dockhub-updater.service" \
+      -o "${DOCKHUB_DIR}/systemd/dockhub-updater.service" || true
+  fi
+
+  # Download & SHA-256 verify dockhub CLI and worker agent binaries for /downloads
+  echo "==> Fetching release checksums & binaries from ${RELEASE_BASE_URL}..."
+  CHECKSUMS_FILE="$(mktemp)"
+  if curl -fsSL "${RELEASE_BASE_URL}/checksums.txt" -o "${CHECKSUMS_FILE}" 2>/dev/null; then
+    verify_and_install() {
+      local name="$1"
+      local dest="$2"
+      local expected
+      expected="$(awk -v f="${name}" '$2 == f || $2 == ("*" f) {print tolower($1); exit}' "${CHECKSUMS_FILE}")"
+      if [[ -z "${expected}" ]]; then
+        echo "==> Warning: ${name} missing from checksums.txt, skipping." >&2
+        return 1
       fi
-      chmod 0755 "${tmp}"
-      mv -f "${tmp}" "${dest}"
-      return 0
+      local tmp
+      tmp="$(mktemp)"
+      if curl -fsSL "${RELEASE_BASE_URL}/${name}" -o "${tmp}"; then
+        local actual
+        actual="$(sha256sum "${tmp}" | awk '{print tolower($1)}')"
+        if [[ "${actual}" != "${expected}" ]]; then
+          rm -f "${tmp}"
+          echo "ERROR: SHA-256 mismatch for ${name} (expected ${expected}, got ${actual})" >&2
+          exit 1
+        fi
+        chmod 0755 "${tmp}"
+        mv -f "${tmp}" "${dest}"
+        return 0
+      fi
+      rm -f "${tmp}"
+      return 1
+    }
+
+    verify_and_install "dockhub-linux-${GOARCH}" "/usr/local/bin/dockhub" || true
+
+    AMD64_SHA=""
+    ARM64_SHA=""
+    if verify_and_install "dockhub-agent-linux-amd64" "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-amd64"; then
+      AMD64_SHA="$(sha256sum "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-amd64" | awk '{print tolower($1)}')"
+      printf '%s  dockhub-agent-linux-amd64\n' "${AMD64_SHA}" >"${DOCKHUB_DIR}/downloads/dockhub-agent-linux-amd64.sha256"
     fi
-    rm -f "${tmp}"
-    return 1
-  }
-
-  verify_and_install "dockhub-linux-${GOARCH}" "/usr/local/bin/dockhub" || true
-
-  AMD64_SHA=""
-  ARM64_SHA=""
-  if verify_and_install "dockhub-agent-linux-amd64" "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-amd64"; then
-    AMD64_SHA="$(sha256sum "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-amd64" | awk '{print tolower($1)}')"
-    printf '%s  dockhub-agent-linux-amd64\n' "${AMD64_SHA}" >"${DOCKHUB_DIR}/downloads/dockhub-agent-linux-amd64.sha256"
-  fi
-  if verify_and_install "dockhub-agent-linux-arm64" "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-arm64"; then
-    ARM64_SHA="$(sha256sum "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-arm64" | awk '{print tolower($1)}')"
-    printf '%s  dockhub-agent-linux-arm64\n' "${ARM64_SHA}" >"${DOCKHUB_DIR}/downloads/dockhub-agent-linux-arm64.sha256"
-  fi
-  if [[ -n "${AMD64_SHA}" || -n "${ARM64_SHA}" ]]; then
-    cat >"${DOCKHUB_DIR}/downloads/latest.json" <<EOF
+    if verify_and_install "dockhub-agent-linux-arm64" "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-arm64"; then
+      ARM64_SHA="$(sha256sum "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-arm64" | awk '{print tolower($1)}')"
+      printf '%s  dockhub-agent-linux-arm64\n' "${ARM64_SHA}" >"${DOCKHUB_DIR}/downloads/dockhub-agent-linux-arm64.sha256"
+    fi
+    if [[ -n "${AMD64_SHA}" || -n "${ARM64_SHA}" ]]; then
+      cat >"${DOCKHUB_DIR}/downloads/latest.json" <<EOF
 {
   "version": "${DOCKHUB_VERSION}",
   "commit": "",
@@ -123,32 +224,45 @@ if curl -fsSL "${RELEASE_BASE_URL}/checksums.txt" -o "${CHECKSUMS_FILE}" 2>/dev/
   }
 }
 EOF
+    fi
+  else
+    echo "==> Note: Official release checksums not yet published at ${RELEASE_BASE_URL}; continuing with local files if present."
   fi
-else
-  echo "==> Note: Official release checksums not yet published at ${RELEASE_BASE_URL}; continuing with local files if present."
-fi
 
-DEFAULT_MESH_IP="127.0.0.1"
-if command -v tailscale >/dev/null 2>&1; then
-  TS_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
-  if [[ -n "${TS_IP}" ]]; then
-    DEFAULT_MESH_IP="${TS_IP}"
+  DEFAULT_MESH_IP="127.0.0.1"
+  if command -v tailscale >/dev/null 2>&1; then
+    TS_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+    if [[ -n "${TS_IP}" ]] && is_valid_ip "${TS_IP}"; then
+      DEFAULT_MESH_IP="${TS_IP}"
+    fi
   fi
-fi
 
-if [[ ! -f "${DOCKHUB_DIR}/.env" ]]; then
-  echo "==> Generating secure random secrets in ${DOCKHUB_DIR}/.env (0600)..."
-  APP_KEY="base64:$(openssl rand -base64 32)"
-  DB_PASS="$(openssl rand -hex 24)"
-  REDIS_PASS="$(openssl rand -hex 24)"
-  HUB_SECRET="$(openssl rand -hex 32)"
+  if [[ ! -f "${DOCKHUB_DIR}/.env" ]]; then
+    echo "==> Generating secure random secrets in ${DOCKHUB_DIR}/.env (0600)..."
+    APP_KEY="base64:$(openssl rand -base64 32)"
+    DB_PASS="$(openssl rand -hex 24)"
+    REDIS_PASS="$(openssl rand -hex 24)"
+    HUB_SECRET="$(openssl rand -hex 32)"
 
-  read -r -p "Control Plane Panel Domain (e.g. panel.example.com): " PANEL_DOMAIN
-  PANEL_DOMAIN="$(printf '%s' "${PANEL_DOMAIN}" | tr '[:upper:]' '[:lower:]' | sed 's#^https\?://##; s#/.*##')"
-  read -r -p "Control Plane Private Mesh IP for Agent Hub [${DEFAULT_MESH_IP}]: " MESH_IP
-  MESH_IP="${MESH_IP:-${DEFAULT_MESH_IP}}"
+    PANEL_DOMAIN="$(sanitize_domain "${PANEL_DOMAIN:-}")"
+    while ! is_valid_domain "${PANEL_DOMAIN}"; do
+      if [[ -n "${PANEL_DOMAIN}" ]]; then
+        echo "    Invalid domain '${PANEL_DOMAIN}'. Enter a hostname such as panel.example.com." >&2
+      fi
+      prompt_line PANEL_DOMAIN "Control Plane Panel Domain (e.g. panel.example.com): "
+      PANEL_DOMAIN="$(sanitize_domain "${PANEL_DOMAIN}")"
+    done
 
-  cat >"${DOCKHUB_DIR}/.env" <<EOF
+    MESH_IP="${MESH_IP:-${CONTROL_PLANE_MESH_IP:-}}"
+    if [[ -z "${MESH_IP}" ]]; then
+      prompt_line MESH_IP "Control Plane Private Mesh IP for Agent Hub [${DEFAULT_MESH_IP}]: " "${DEFAULT_MESH_IP}"
+    fi
+    while ! is_valid_ip "${MESH_IP}"; do
+      echo "    Invalid IP address '${MESH_IP}'. Enter a valid IPv4/IPv6 address (e.g. ${DEFAULT_MESH_IP})." >&2
+      prompt_line MESH_IP "Control Plane Private Mesh IP for Agent Hub [${DEFAULT_MESH_IP}]: " "${DEFAULT_MESH_IP}"
+    done
+
+    cat >"${DOCKHUB_DIR}/.env" <<EOF
 APP_NAME=Dockhub
 APP_ENV=production
 APP_DEBUG=false
@@ -175,50 +289,85 @@ DOCKHUB_TRAEFIK_DIR=/opt/dockhub/traefik
 DOCKHUB_DOWNLOADS_DIR=/opt/dockhub/downloads
 CONTROL_PLANE_MESH_IP=${MESH_IP}
 EOF
-  chmod 600 "${DOCKHUB_DIR}/.env"
-else
-  PANEL_DOMAIN="$(grep -E '^APP_URL=' "${DOCKHUB_DIR}/.env" | head -n1 | cut -d= -f2- | sed 's#^https\?://##; s#/.*##')"
-  MESH_IP="$(grep -E '^CONTROL_PLANE_MESH_IP=' "${DOCKHUB_DIR}/.env" | head -n1 | cut -d= -f2- || echo "${DEFAULT_MESH_IP}")"
-  HUB_SECRET="$(grep -E '^DOCKHUB_HUB_INTERNAL_SECRET=' "${DOCKHUB_DIR}/.env" | head -n1 | cut -d= -f2-)"
-fi
+    chmod 600 "${DOCKHUB_DIR}/.env"
+  else
+    PANEL_DOMAIN="$(sanitize_domain "$(read_env_value "${DOCKHUB_DIR}/.env" "APP_URL")")"
+    MESH_IP="$(read_env_value "${DOCKHUB_DIR}/.env" "CONTROL_PLANE_MESH_IP")"
+    MESH_IP="${MESH_IP:-${DEFAULT_MESH_IP}}"
+    HUB_SECRET="$(read_env_value "${DOCKHUB_DIR}/.env" "DOCKHUB_HUB_INTERNAL_SECRET")"
 
-# Generate Internal CA & Hub mTLS TLS 1.3 certificates if absent
-if [[ ! -f "${DOCKHUB_DIR}/certs/ca.crt" || ! -f "${DOCKHUB_DIR}/certs/hub.crt" ]]; then
-  echo "==> Generating ECDSA P-256 Internal CA & Hub mTLS certificates (SAN: 127.0.0.1, ${MESH_IP})..."
-  openssl ecparam -name prime256v1 -genkey -noout -out "${DOCKHUB_DIR}/certs/ca.key"
-  openssl req -x509 -new -key "${DOCKHUB_DIR}/certs/ca.key" -sha256 -days 3650 \
-    -subj "/CN=Dockhub Internal CA" \
-    -addext "basicConstraints=critical,CA:TRUE" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign" \
-    -out "${DOCKHUB_DIR}/certs/ca.crt"
-
-  HUB_SAN="DNS:hub,DNS:localhost,IP:127.0.0.1"
-  if [[ -n "${MESH_IP}" && "${MESH_IP}" != "127.0.0.1" ]]; then
-    HUB_SAN="${HUB_SAN},IP:${MESH_IP}"
+    if ! is_valid_domain "${PANEL_DOMAIN}"; then
+      echo "ERROR: Existing ${DOCKHUB_DIR}/.env has an invalid APP_URL ('${PANEL_DOMAIN}')." >&2
+      echo "       Fix APP_URL in ${DOCKHUB_DIR}/.env or remove ${DOCKHUB_DIR}/.env and re-run the installer." >&2
+      exit 1
+    fi
+    if ! is_valid_ip "${MESH_IP}"; then
+      echo "ERROR: Existing ${DOCKHUB_DIR}/.env has an invalid CONTROL_PLANE_MESH_IP ('${MESH_IP}')." >&2
+      echo "       Fix CONTROL_PLANE_MESH_IP in ${DOCKHUB_DIR}/.env or remove ${DOCKHUB_DIR}/.env and re-run the installer." >&2
+      exit 1
+    fi
+    if [[ -z "${HUB_SECRET}" ]]; then
+      echo "ERROR: Existing ${DOCKHUB_DIR}/.env is missing DOCKHUB_HUB_INTERNAL_SECRET." >&2
+      exit 1
+    fi
   fi
-  openssl ecparam -name prime256v1 -genkey -noout -out "${DOCKHUB_DIR}/certs/hub.key"
-  openssl req -new -key "${DOCKHUB_DIR}/certs/hub.key" -subj "/CN=dockhub-hub" -out "${DOCKHUB_DIR}/certs/hub.csr"
-  openssl x509 -req -in "${DOCKHUB_DIR}/certs/hub.csr" \
-    -CA "${DOCKHUB_DIR}/certs/ca.crt" -CAkey "${DOCKHUB_DIR}/certs/ca.key" -CAcreateserial \
-    -sha256 -days 825 \
-    -extfile <(printf "subjectAltName=%s\nextendedKeyUsage=serverAuth\n" "${HUB_SAN}") \
-    -out "${DOCKHUB_DIR}/certs/hub.crt"
-  rm -f "${DOCKHUB_DIR}/certs/hub.csr" "${DOCKHUB_DIR}/certs/ca.srl"
-  chmod 600 "${DOCKHUB_DIR}/certs/ca.key" "${DOCKHUB_DIR}/certs/hub.key"
-  chmod 644 "${DOCKHUB_DIR}/certs/ca.crt" "${DOCKHUB_DIR}/certs/hub.crt"
-fi
 
-if [[ ! -f "${DOCKHUB_DIR}/traefik/.env.traefik" ]]; then
-  echo "==> Initializing ${DOCKHUB_DIR}/traefik/.env.traefik (0600)..."
-  read -r -p "ACME Let's Encrypt Email: " ACME_EMAIL
-  read -r -s -p "Cloudflare DNS API Token (optional, leave empty to configure later): " CF_TOKEN
-  echo ""
-  cat >"${DOCKHUB_DIR}/traefik/.env.traefik" <<EOF
+  # Generate Internal CA & Hub mTLS TLS 1.3 certificates if absent
+  if [[ ! -f "${DOCKHUB_DIR}/certs/ca.crt" || ! -f "${DOCKHUB_DIR}/certs/hub.crt" ]]; then
+    SAN_SUMMARY="127.0.0.1"
+    if [[ "${MESH_IP}" != "127.0.0.1" ]]; then
+      SAN_SUMMARY="${SAN_SUMMARY}, ${MESH_IP}"
+    fi
+    echo "==> Generating ECDSA P-256 Internal CA & Hub mTLS certificates (SAN: ${SAN_SUMMARY})..."
+    openssl ecparam -name prime256v1 -genkey -noout -out "${DOCKHUB_DIR}/certs/ca.key"
+    openssl req -x509 -new -key "${DOCKHUB_DIR}/certs/ca.key" -sha256 -days 3650 \
+      -subj "/CN=Dockhub Internal CA" \
+      -addext "basicConstraints=critical,CA:TRUE" \
+      -addext "keyUsage=critical,keyCertSign,cRLSign" \
+      -out "${DOCKHUB_DIR}/certs/ca.crt"
+
+    HUB_SAN="DNS:hub,DNS:localhost,IP:127.0.0.1"
+    if [[ -n "${MESH_IP}" && "${MESH_IP}" != "127.0.0.1" ]]; then
+      HUB_SAN="${HUB_SAN},IP:${MESH_IP}"
+    fi
+    openssl ecparam -name prime256v1 -genkey -noout -out "${DOCKHUB_DIR}/certs/hub.key"
+    openssl req -new -key "${DOCKHUB_DIR}/certs/hub.key" -subj "/CN=dockhub-hub" -out "${DOCKHUB_DIR}/certs/hub.csr"
+    openssl x509 -req -in "${DOCKHUB_DIR}/certs/hub.csr" \
+      -CA "${DOCKHUB_DIR}/certs/ca.crt" -CAkey "${DOCKHUB_DIR}/certs/ca.key" -CAcreateserial \
+      -sha256 -days 825 \
+      -extfile <(printf "subjectAltName=%s\nextendedKeyUsage=serverAuth\n" "${HUB_SAN}") \
+      -out "${DOCKHUB_DIR}/certs/hub.crt"
+    rm -f "${DOCKHUB_DIR}/certs/hub.csr" "${DOCKHUB_DIR}/certs/ca.srl"
+  fi
+
+  # Enforce least-privilege cert permissions:
+  # - dockhub-hub runs as distroless nonroot (65532:65532) and needs read access to ca.crt, hub.crt, hub.key.
+  # - ca.key remains strictly 0600 root:root (readable only by Control Plane API).
+  chown root:65532 "${DOCKHUB_DIR}/certs"
+  chmod 750 "${DOCKHUB_DIR}/certs"
+  chown root:root "${DOCKHUB_DIR}/certs/ca.key"
+  chmod 600 "${DOCKHUB_DIR}/certs/ca.key"
+  chown root:65532 "${DOCKHUB_DIR}/certs/hub.key"
+  chmod 640 "${DOCKHUB_DIR}/certs/hub.key"
+  chown root:65532 "${DOCKHUB_DIR}/certs/ca.crt" "${DOCKHUB_DIR}/certs/hub.crt"
+  chmod 644 "${DOCKHUB_DIR}/certs/ca.crt" "${DOCKHUB_DIR}/certs/hub.crt"
+
+  if [[ ! -f "${DOCKHUB_DIR}/traefik/.env.traefik" ]]; then
+    echo "==> Initializing ${DOCKHUB_DIR}/traefik/.env.traefik (0600)..."
+    ACME_EMAIL="${ACME_EMAIL:-}"
+    if [[ -z "${ACME_EMAIL}" ]]; then
+      prompt_line ACME_EMAIL "ACME Let's Encrypt Email: "
+    fi
+    CF_TOKEN="${CF_TOKEN:-${CF_DNS_API_TOKEN:-}}"
+    if [[ -z "${CF_TOKEN}" && -n "${TTY_INPUT}" ]]; then
+      prompt_secret CF_TOKEN "Cloudflare DNS API Token (optional, leave empty to configure later): "
+    fi
+    cat >"${DOCKHUB_DIR}/traefik/.env.traefik" <<EOF
 CF_DNS_API_TOKEN=${CF_TOKEN}
 EOF
-  chmod 600 "${DOCKHUB_DIR}/traefik/.env.traefik"
+    chmod 600 "${DOCKHUB_DIR}/traefik/.env.traefik"
 
-  cat >"${DOCKHUB_DIR}/traefik/traefik.yml" <<EOF
+    cat >"${DOCKHUB_DIR}/traefik/traefik.yml" <<EOF
 api:
   dashboard: false
 entryPoints:
@@ -251,13 +400,13 @@ certificatesResolvers:
           - "1.1.1.1:53"
           - "8.8.8.8:53"
 EOF
-  chmod 600 "${DOCKHUB_DIR}/traefik/traefik.yml"
-  printf "# Custom Traefik dynamic configuration (hot-reloaded automatically)\n" >"${DOCKHUB_DIR}/traefik/dynamic/custom.yml"
-fi
+    chmod 600 "${DOCKHUB_DIR}/traefik/traefik.yml"
+    printf "# Custom Traefik dynamic configuration (hot-reloaded automatically)\n" >"${DOCKHUB_DIR}/traefik/dynamic/custom.yml"
+  fi
 
-if [[ ! -f "${DOCKHUB_DIR}/traefik/dynamic/panel.yml" && -n "${PANEL_DOMAIN}" ]]; then
-  echo "==> Generating initial Traefik panel routing (${PANEL_DOMAIN})..."
-  cat >"${DOCKHUB_DIR}/traefik/dynamic/panel.yml" <<EOF
+  if [[ ! -f "${DOCKHUB_DIR}/traefik/dynamic/panel.yml" && -n "${PANEL_DOMAIN}" ]]; then
+    echo "==> Generating initial Traefik panel routing (${PANEL_DOMAIN})..."
+    cat >"${DOCKHUB_DIR}/traefik/dynamic/panel.yml" <<EOF
 http:
   routers:
     dockhub-panel-api:
@@ -299,29 +448,61 @@ http:
         servers:
           - url: "http://web:80"
 EOF
-fi
+  fi
 
-echo "==> Starting Dockhub Control Plane containers..."
-docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" up -d --wait
+  echo "==> Starting Dockhub Control Plane containers..."
+  docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" up -d --wait </dev/null
 
-echo "==> Running PostgreSQL 17 migrations & system seeders..."
-docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api php artisan migrate --force
-docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api php artisan db:seed --force
+  echo "==> Running PostgreSQL 17 migrations & system seeders..."
+  docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api php artisan migrate --force </dev/null
+  docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api php artisan db:seed --force </dev/null
 
-echo "==> Bootstrap first Super Admin account (masked password — never written to .env or process args):"
-read -r -p "Super Admin Name: " ADMIN_NAME
-read -r -p "Super Admin Email: " ADMIN_EMAIL
-read -r -s -p "Super Admin Password (min 8 chars): " ADMIN_PASS
-echo ""
-printf '%s\n' "${ADMIN_PASS}" | docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api \
-  php artisan dockhub:init-admin --name="${ADMIN_NAME}" --email="${ADMIN_EMAIL}" --password-stdin
-unset ADMIN_PASS
+  HAS_ADMIN="$(docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api \
+    php -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo App\Domains\Auth\Models\User::query()->where("is_super_admin", true)->exists() ? "yes" : "no";' </dev/null 2>/dev/null || echo "no")"
 
-if [[ -f "${DOCKHUB_DIR}/systemd/dockhub-updater.service" ]]; then
-  cp "${DOCKHUB_DIR}/systemd/dockhub-updater.service" /etc/systemd/system/dockhub-updater.service
-  systemctl daemon-reload
-fi
+  if [[ "${HAS_ADMIN}" == "yes" ]]; then
+    echo "==> Super Admin account already exists; skipping bootstrap (use 'dockhub server reset-password' if needed)."
+  else
+    echo "==> Bootstrap first Super Admin account (masked password — never written to .env or process args):"
+    ADMIN_NAME="${ADMIN_NAME:-}"
+    while [[ -z "${ADMIN_NAME}" ]]; do
+      prompt_line ADMIN_NAME "Super Admin Name: "
+    done
+    ADMIN_EMAIL="${ADMIN_EMAIL:-}"
+    while [[ -z "${ADMIN_EMAIL}" || "${ADMIN_EMAIL}" != *@* ]]; do
+      if [[ -n "${ADMIN_EMAIL}" ]]; then
+        echo "    Please enter a valid email address." >&2
+      fi
+      prompt_line ADMIN_EMAIL "Super Admin Email: "
+    done
+    ADMIN_PASS=""
+    while true; do
+      prompt_secret ADMIN_PASS "Super Admin Password (min 8 chars): "
+      if [[ "${#ADMIN_PASS}" -lt 8 ]]; then
+        echo "    Password must be at least 8 characters." >&2
+        continue
+      fi
+      prompt_secret ADMIN_PASS_CONFIRM "Confirm Super Admin Password: "
+      if [[ "${ADMIN_PASS}" != "${ADMIN_PASS_CONFIRM}" ]]; then
+        echo "    Passwords do not match. Please try again." >&2
+        continue
+      fi
+      unset ADMIN_PASS_CONFIRM
+      break
+    done
+    printf '%s\n' "${ADMIN_PASS}" | docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api \
+      php artisan dockhub:init-admin --name="${ADMIN_NAME}" --email="${ADMIN_EMAIL}" --password-stdin
+    unset ADMIN_PASS
+  fi
 
-echo "==> Dockhub Control Plane installation complete!"
-echo "    Panel URL : https://${PANEL_DOMAIN}"
-echo "    Hub mTLS  : ${MESH_IP}:9443"
+  if [[ -f "${DOCKHUB_DIR}/systemd/dockhub-updater.service" ]]; then
+    cp "${DOCKHUB_DIR}/systemd/dockhub-updater.service" /etc/systemd/system/dockhub-updater.service
+    systemctl daemon-reload
+  fi
+
+  echo "==> Dockhub Control Plane installation complete!"
+  echo "    Panel URL : https://${PANEL_DOMAIN}"
+  echo "    Hub mTLS  : ${MESH_IP}:9443"
+}
+
+main "$@"
