@@ -95,6 +95,46 @@ class Container extends Model
         ];
     }
 
+    /** @var list<string> */
+    private const CONTROL_PLANE_COMPOSE_SERVICES = [
+        'postgres',
+        'redis',
+        'api',
+        'horizon',
+        'scheduler',
+        'web',
+        'hub',
+        'traefik',
+    ];
+
+    /**
+     * Reports whether a Docker label map identifies a protected Dockhub Control Plane container.
+     *
+     * @param  array<string, mixed>  $labels
+     */
+    public static function isSystemLabels(array $labels): bool
+    {
+        $sysFlag = $labels['dockhub.system'] ?? null;
+        if ($sysFlag === true || $sysFlag === 'true' || $sysFlag === '1') {
+            return true;
+        }
+
+        $composeProject = is_string($labels['com.docker.compose.project'] ?? null)
+            ? strtolower(trim($labels['com.docker.compose.project']))
+            : '';
+        $composeService = is_string($labels['com.docker.compose.service'] ?? null)
+            ? strtolower(trim($labels['com.docker.compose.service']))
+            : '';
+
+        return in_array($composeProject, ['dockhub', 'dockhub-dev'], true)
+            && in_array($composeService, self::CONTROL_PLANE_COMPOSE_SERVICES, true);
+    }
+
+    public function isSystem(): bool
+    {
+        return $this->managed_type === 'system' || self::isSystemLabels($this->labels);
+    }
+
     /**
      * @return BelongsTo<Node, $this>
      */

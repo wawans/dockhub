@@ -22,6 +22,7 @@ use Illuminate\Support\Carbon;
  * @property string $private_ip
  * @property string|null $public_ip
  * @property bool $enable_direct_edge
+ * @property bool $is_control_plane
  * @property string $architecture
  * @property bool $supports_disk_quota
  * @property int $disk_cleanup_threshold_pct
@@ -56,6 +57,7 @@ class Node extends Model
         'private_ip',
         'public_ip',
         'enable_direct_edge',
+        'is_control_plane',
         'architecture',
         'supports_disk_quota',
         'disk_cleanup_threshold_pct',
@@ -82,6 +84,7 @@ class Node extends Model
             'roles' => 'array',
             'max_concurrent_builds' => 'integer',
             'enable_direct_edge' => 'boolean',
+            'is_control_plane' => 'boolean',
             'supports_disk_quota' => 'boolean',
             'disk_cleanup_threshold_pct' => 'integer',
             'labels' => 'array',

@@ -909,6 +909,7 @@ function mapContainer(raw: Record<string, unknown>): ContainerItem {
     nodeName: String(raw.node_name ?? 'unknown'),
     image: String(raw.image ?? ''),
     managed: Boolean(raw.managed),
+    isSystem: Boolean(raw.is_system),
     managedOwner: raw.managed_owner ? String(raw.managed_owner) : null,
     state: String(raw.state ?? 'running') as ContainerItem['state'],
     planName: String(raw.plan_name ?? 'Unassigned'),
@@ -1265,6 +1266,7 @@ function mapNode(n: Record<string, unknown>): NodeItem {
     privateIp: String(n.private_ip ?? ''),
     publicIp: n.public_ip ? String(n.public_ip) : null,
     enableDirectEdge: Boolean(n.enable_direct_edge),
+    isControlPlane: Boolean(n.is_control_plane),
     architecture: String(n.architecture ?? 'amd64') as NodeItem['architecture'],
     supportsDiskQuota: Boolean(n.supports_disk_quota),
     diskCleanupThresholdPct: Number(n.disk_cleanup_threshold_pct ?? 85),
@@ -1293,6 +1295,7 @@ function mapGeneralSettings(raw: Record<string, unknown>): GeneralSettings {
     instanceName: String(raw.instance_name ?? 'Dockhub'),
     panelUrl: String(raw.panel_url ?? ''),
     hubMeshAddr: String(raw.hub_mesh_addr ?? '127.0.0.1:9443'),
+    hubIsLoopback: typeof raw.hub_is_loopback === 'boolean' ? raw.hub_is_loopback : undefined,
     defaultMeshProvider: String(
       raw.default_mesh_provider ?? 'tailscale',
     ) as GeneralSettings['defaultMeshProvider'],
@@ -1719,6 +1722,8 @@ export const httpApiClient: DockhubApiClient = {
       id: String(res.id ?? ''),
       token: String(res.token ?? ''),
       installCommand: String(res.install_command ?? ''),
+      hubMeshAddr: typeof res.hub_mesh_addr === 'string' ? res.hub_mesh_addr : undefined,
+      hubIsLoopback: typeof res.hub_is_loopback === 'boolean' ? res.hub_is_loopback : undefined,
       meshProvider: String(res.mesh_provider ?? input.meshProvider) as NodeItem['meshProvider'],
       presetRoles: (Array.isArray(res.preset_roles) ? res.preset_roles : input.roles) as (
         | 'runtime'

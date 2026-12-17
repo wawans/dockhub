@@ -8,16 +8,27 @@ set -euo pipefail
 # - Configures Traefik v3 (directory provider + panel.yml + authenticated HTTP provider).
 # - Downloads & SHA-256 verifies `dockhub` CLI and worker agent binaries into /opt/dockhub/downloads.
 # - Bootstraps the first Super Admin interactively via stdin (masked password; NEVER in .env or ps aux).
+# - Optional `--standalone` mode (or `DOCKHUB_STANDALONE=1`) also enrolls a local `dockhub-agent`
+#   with runtime+builder roles so a single VPS can deploy apps immediately without a mesh VPN.
 
 DOCKHUB_DIR="${DOCKHUB_DIR:-/opt/dockhub}"
 DOCKHUB_VERSION="${DOCKHUB_VERSION:-latest}"
 DOCKHUB_REPO="${DOCKHUB_REPO:-wawans/dockhub}"
 CHECKSUMS_FILE=""
+ENROLL_JSON_TMP=""
+AGENT_SCRIPT_TMP=""
 TTY_INPUT=""
+STANDALONE_MODE="${DOCKHUB_STANDALONE:-}"
 
 cleanup() {
   if [[ -n "${CHECKSUMS_FILE:-}" ]]; then
     rm -f "${CHECKSUMS_FILE}"
+  fi
+  if [[ -n "${ENROLL_JSON_TMP:-}" ]]; then
+    rm -f "${ENROLL_JSON_TMP}"
+  fi
+  if [[ -n "${AGENT_SCRIPT_TMP:-}" ]]; then
+    rm -f "${AGENT_SCRIPT_TMP}"
   fi
 }
 trap cleanup EXIT
@@ -109,7 +120,110 @@ read_env_value() {
   (grep -E "^${key}=" "${file}" || true) | head -n1 | cut -d= -f2- | tr -d '\r'
 }
 
+upsert_env_value() {
+  local file="$1"
+  local key="$2"
+  local value="$3"
+  local tmp
+  tmp="$(mktemp "${file}.XXXXXX")"
+  if [[ -f "${file}" ]]; then
+    grep -v -E "^${key}=" "${file}" >"${tmp}" || true
+  fi
+  printf '%s=%s\n' "${key}" "${value}" >>"${tmp}"
+  chmod 600 "${tmp}"
+  mv -f "${tmp}" "${file}"
+}
+
+normalize_bool() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|y) printf '1' ;;
+    0|false|no|n) printf '0' ;;
+    *) printf '' ;;
+  esac
+}
+
+detect_mesh_ip() {
+  local ip=""
+  if command -v tailscale >/dev/null 2>&1; then
+    ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+    if [[ -n "${ip}" ]] && is_valid_ip "${ip}"; then
+      printf '%s' "${ip}"
+      return 0
+    fi
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    ip="$(ip -o -4 addr show 2>/dev/null | awk '$2 ~ /^(tailscale|wg)/ {split($4, a, "/"); print a[1]; exit}' || true)"
+    if [[ -n "${ip}" ]] && is_valid_ip "${ip}"; then
+      printf '%s' "${ip}"
+      return 0
+    fi
+  fi
+  return 0
+}
+
+detect_docker_bridge_gateway() {
+  local gw=""
+  if command -v docker >/dev/null 2>&1; then
+    gw="$(docker network inspect bridge --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null | head -n1 | tr -d '\r' || true)"
+    if [[ -n "${gw}" ]] && is_valid_ip "${gw}"; then
+      printf '%s' "${gw}"
+      return 0
+    fi
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    gw="$(ip -o -4 addr show dev docker0 2>/dev/null | awk '{split($4, a, "/"); print a[1]; exit}' || true)"
+    if [[ -n "${gw}" ]] && is_valid_ip "${gw}"; then
+      printf '%s' "${gw}"
+      return 0
+    fi
+  fi
+  printf '172.17.0.1'
+}
+
+warn_low_ram_standalone() {
+  if [[ ! -r /proc/meminfo ]]; then
+    return 0
+  fi
+  local mem_kb
+  mem_kb="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+  if [[ -n "${mem_kb}" && "${mem_kb}" =~ ^[0-9]+$ ]] && (( mem_kb < 3600000 )); then
+    local mem_gb
+    mem_gb="$(awk -v kb="${mem_kb}" 'BEGIN {printf "%.1f", kb / 1048576}')"
+    echo "WARNING: This host has ~${mem_gb} GB RAM (< 4 GB recommended for standalone mode)." >&2
+    echo "         Running the Control Plane together with app builds on < 4 GB RAM may trigger OOM kills." >&2
+    echo "         Consider adding swap, upgrading to 4 GB+ RAM, or moving builds to a dedicated server later." >&2
+  fi
+}
+
+is_cgnat_ip() {
+  local ip="$1"
+  if [[ "${ip}" =~ ^100\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    local o2="${BASH_REMATCH[1]}"
+    (( o2 >= 64 && o2 <= 127 ))
+    return $?
+  fi
+  return 1
+}
+
 main() {
+  for arg in "$@"; do
+    case "${arg}" in
+      --standalone) STANDALONE_MODE="1" ;;
+      --help|-h)
+        echo "Usage: install-manager.sh [--standalone]"
+        echo "  --standalone    Also enroll this server as a local runtime+builder node (no mesh VPN required)."
+        echo "  Env: DOCKHUB_STANDALONE=1 enables standalone mode for unattended installs."
+        exit 0
+        ;;
+      *)
+        echo "Unknown option: ${arg}" >&2
+        echo "Usage: install-manager.sh [--standalone]" >&2
+        exit 1
+        ;;
+    esac
+  done
+  STANDALONE_MODE="$(normalize_bool "${STANDALONE_MODE}")"
+
   if [[ "${EUID}" -ne 0 ]]; then
     echo "Please run install-manager.sh as root (sudo)." >&2
     exit 1
@@ -229,13 +343,8 @@ EOF
     echo "==> Note: Official release checksums not yet published at ${RELEASE_BASE_URL}; continuing with local files if present."
   fi
 
-  DEFAULT_MESH_IP="127.0.0.1"
-  if command -v tailscale >/dev/null 2>&1; then
-    TS_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
-    if [[ -n "${TS_IP}" ]] && is_valid_ip "${TS_IP}"; then
-      DEFAULT_MESH_IP="${TS_IP}"
-    fi
-  fi
+  DETECTED_MESH_IP="$(detect_mesh_ip)"
+  DEFAULT_MESH_IP="${DETECTED_MESH_IP:-127.0.0.1}"
 
   if [[ ! -f "${DOCKHUB_DIR}/.env" ]]; then
     echo "==> Generating secure random secrets in ${DOCKHUB_DIR}/.env (0600)..."
@@ -253,8 +362,42 @@ EOF
       PANEL_DOMAIN="$(sanitize_domain "${PANEL_DOMAIN}")"
     done
 
+    if [[ -z "${STANDALONE_MODE}" ]]; then
+      if [[ -n "${TTY_INPUT}" ]]; then
+        STANDALONE_ANSWER=""
+        prompt_line STANDALONE_ANSWER "Also run apps on this server? [y/N]: " "N"
+        if [[ "$(normalize_bool "${STANDALONE_ANSWER}")" == "1" ]]; then
+          STANDALONE_MODE="1"
+        else
+          STANDALONE_MODE="0"
+        fi
+      else
+        STANDALONE_MODE="0"
+      fi
+    fi
+
     MESH_IP="${MESH_IP:-${CONTROL_PLANE_MESH_IP:-}}"
-    if [[ -z "${MESH_IP}" ]]; then
+    if [[ "${STANDALONE_MODE}" == "1" ]]; then
+      warn_low_ram_standalone
+      if [[ -z "${MESH_IP}" ]]; then
+        if [[ -n "${DETECTED_MESH_IP}" ]]; then
+          if [[ -n "${TTY_INPUT}" ]]; then
+            USE_DETECTED_MESH=""
+            prompt_line USE_DETECTED_MESH "Detected private mesh IP ${DETECTED_MESH_IP}. Use it so this server is multi-node ready? [Y/n]: " "Y"
+            if [[ "$(normalize_bool "${USE_DETECTED_MESH}")" == "0" ]]; then
+              MESH_IP="127.0.0.1"
+            else
+              MESH_IP="${DETECTED_MESH_IP}"
+            fi
+          else
+            MESH_IP="${DETECTED_MESH_IP}"
+          fi
+        else
+          MESH_IP="127.0.0.1"
+          echo "==> Standalone mode: no private mesh interface detected; binding Agent Hub to 127.0.0.1:9443."
+        fi
+      fi
+    elif [[ -z "${MESH_IP}" ]]; then
       prompt_line MESH_IP "Control Plane Private Mesh IP for Agent Hub [${DEFAULT_MESH_IP}]: " "${DEFAULT_MESH_IP}"
     fi
     while ! is_valid_ip "${MESH_IP}"; do
@@ -288,6 +431,7 @@ DOCKHUB_ALLOWED_ORIGINS=https://${PANEL_DOMAIN}
 DOCKHUB_TRAEFIK_DIR=/opt/dockhub/traefik
 DOCKHUB_DOWNLOADS_DIR=/opt/dockhub/downloads
 CONTROL_PLANE_MESH_IP=${MESH_IP}
+DOCKHUB_STANDALONE=${STANDALONE_MODE}
 EOF
     chmod 600 "${DOCKHUB_DIR}/.env"
   else
@@ -295,6 +439,15 @@ EOF
     MESH_IP="$(read_env_value "${DOCKHUB_DIR}/.env" "CONTROL_PLANE_MESH_IP")"
     MESH_IP="${MESH_IP:-${DEFAULT_MESH_IP}}"
     HUB_SECRET="$(read_env_value "${DOCKHUB_DIR}/.env" "DOCKHUB_HUB_INTERNAL_SECRET")"
+    ENV_STANDALONE="$(normalize_bool "$(read_env_value "${DOCKHUB_DIR}/.env" "DOCKHUB_STANDALONE")")"
+    if [[ -z "${STANDALONE_MODE}" ]]; then
+      STANDALONE_MODE="${ENV_STANDALONE:-0}"
+    elif [[ "${STANDALONE_MODE}" == "1" && "${ENV_STANDALONE}" != "1" ]]; then
+      upsert_env_value "${DOCKHUB_DIR}/.env" "DOCKHUB_STANDALONE" "1"
+    fi
+    if [[ "${STANDALONE_MODE}" == "1" ]]; then
+      warn_low_ram_standalone
+    fi
 
     if ! is_valid_domain "${PANEL_DOMAIN}"; then
       echo "ERROR: Existing ${DOCKHUB_DIR}/.env has an invalid APP_URL ('${PANEL_DOMAIN}')." >&2
@@ -500,9 +653,96 @@ EOF
     systemctl daemon-reload
   fi
 
+  LOCAL_NODE_PRIVATE_IP=""
+  LOCAL_NODE_NAME=""
+  if [[ "${STANDALONE_MODE}" == "1" ]]; then
+    if [[ -f /etc/dockhub/agent-enrollment.json && -f /etc/systemd/system/dockhub-agent.service ]]; then
+      echo "==> Standalone local dockhub-agent is already enrolled; skipping duplicate enrollment."
+      LOCAL_BIN_SRC="${DOCKHUB_DIR}/downloads/dockhub-agent-linux-${GOARCH}"
+      if [[ -r "${LOCAL_BIN_SRC}" ]]; then
+        TMP_AGENT_BIN="$(mktemp /usr/local/bin/.dockhub-agent.XXXXXX)"
+        cp "${LOCAL_BIN_SRC}" "${TMP_AGENT_BIN}"
+        chmod 0755 "${TMP_AGENT_BIN}"
+        mv -f "${TMP_AGENT_BIN}" /usr/local/bin/dockhub-agent
+        systemctl restart dockhub-agent.service || true
+      fi
+    else
+      echo "==> Standalone mode: enrolling this server as a local runtime + builder node..."
+      LOCAL_NODE_NAME="$(hostname -s)"
+      if [[ "${MESH_IP}" != "127.0.0.1" && "${MESH_IP}" != "::1" ]]; then
+        LOCAL_NODE_PRIVATE_IP="${MESH_IP}"
+        if is_cgnat_ip "${MESH_IP}"; then
+          LOCAL_MESH_PROVIDER="tailscale"
+        else
+          LOCAL_MESH_PROVIDER="custom"
+        fi
+      else
+        LOCAL_NODE_PRIVATE_IP="$(detect_docker_bridge_gateway)"
+        LOCAL_MESH_PROVIDER="custom"
+      fi
+
+      LOCAL_ENROLL_TOKEN="$(docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api \
+        php artisan dockhub:create-enrollment-token \
+          --roles=runtime,builder \
+          --max-concurrent-builds=1 \
+          --mesh="${LOCAL_MESH_PROVIDER}" \
+          --control-plane \
+          --raw </dev/null | tr -d '\r\n')"
+      if [[ -z "${LOCAL_ENROLL_TOKEN}" ]]; then
+        echo "ERROR: Failed to generate standalone enrollment token." >&2
+        exit 1
+      fi
+
+      ENROLL_JSON_TMP="$(mktemp)"
+      chmod 600 "${ENROLL_JSON_TMP}"
+      docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api \
+        curl -fsSL -X POST "http://127.0.0.1:8000/api/v1/internal/agent/enroll" \
+          -H "Content-Type: application/json" \
+          -H "Accept: application/json" \
+          -d "{\"token\":\"${LOCAL_ENROLL_TOKEN}\",\"name\":\"${LOCAL_NODE_NAME}\",\"private_ip\":\"${LOCAL_NODE_PRIVATE_IP}\",\"architecture\":\"${GOARCH}\"}" \
+        </dev/null >"${ENROLL_JSON_TMP}"
+
+      AGENT_INSTALLER=""
+      SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+      if [[ -n "${SCRIPT_DIR}" && -r "${SCRIPT_DIR}/install-agent.sh" ]]; then
+        AGENT_INSTALLER="${SCRIPT_DIR}/install-agent.sh"
+      else
+        AGENT_SCRIPT_TMP="$(mktemp)"
+        chmod 700 "${AGENT_SCRIPT_TMP}"
+        docker compose --env-file "${DOCKHUB_DIR}/.env" -f "${DOCKHUB_DIR}/docker-compose.prod.yml" exec -T api \
+          curl -fsSL "http://127.0.0.1:8000/install-agent.sh" </dev/null >"${AGENT_SCRIPT_TMP}"
+        AGENT_INSTALLER="${AGENT_SCRIPT_TMP}"
+      fi
+
+      AGENT_ARGS=(
+        "--api-url=https://${PANEL_DOMAIN}"
+        "--hub-addr=127.0.0.1:9443"
+        "--mesh=${LOCAL_MESH_PROVIDER}"
+        "--name=${LOCAL_NODE_NAME}"
+        "--private-ip=${LOCAL_NODE_PRIVATE_IP}"
+        "--enrollment-file=${ENROLL_JSON_TMP}"
+      )
+      if [[ -r "${DOCKHUB_DIR}/downloads/dockhub-agent-linux-${GOARCH}" ]]; then
+        AGENT_ARGS+=("--local-binary=${DOCKHUB_DIR}/downloads/dockhub-agent-linux-${GOARCH}")
+      fi
+
+      bash "${AGENT_INSTALLER}" "${AGENT_ARGS[@]}" </dev/null
+    fi
+  fi
+
   echo "==> Dockhub Control Plane installation complete!"
   echo "    Panel URL : https://${PANEL_DOMAIN}"
   echo "    Hub mTLS  : ${MESH_IP}:9443"
+  if [[ "${STANDALONE_MODE}" == "1" ]]; then
+    echo "    Mode      : Standalone (local runtime + builder agent on 127.0.0.1:9443)"
+    if [[ -n "${LOCAL_NODE_PRIVATE_IP}" ]]; then
+      echo "    App Bind  : ${LOCAL_NODE_PRIVATE_IP} (local Docker routing)"
+    fi
+    if [[ "${MESH_IP}" == "127.0.0.1" ]]; then
+      echo "    Scale Out : Connect Tailscale/Headscale/WireGuard and run:"
+      echo "                sudo dockhub server enable-mesh --mesh-ip <your-mesh-ip>"
+    fi
+  fi
 }
 
 main "$@"

@@ -4,6 +4,8 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     environment:
       POSTGRES_DB: dockhub
       POSTGRES_USER: dockhub
@@ -22,6 +24,8 @@ services:
   redis:
     image: valkey/valkey:8-alpine
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     command: ["valkey-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:6379:6379"
@@ -36,6 +40,8 @@ services:
   mailpit:
     image: axllent/mailpit:v1.22
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     ports:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
@@ -48,6 +54,8 @@ services:
   s3:
     image: rustfs/rustfs:latest
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     environment:
       RUSTFS_ACCESS_KEY: dockhub_s3
       RUSTFS_SECRET_KEY: dockhub_s3_password
@@ -70,6 +78,8 @@ services:
       context: ./apps/api
       target: dev
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     working_dir: /app
     environment:
@@ -122,6 +132,8 @@ services:
       context: ./apps/api
       target: dev
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     working_dir: /app
     command: ["php", "artisan", "queue:work", "--tries=2", "--timeout=300"]
@@ -157,6 +169,8 @@ services:
       context: ./apps/api
       target: dev
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     working_dir: /app
     command: ["php", "artisan", "schedule:work"]
@@ -189,6 +203,8 @@ services:
       context: ./services/agent
       dockerfile: Dockerfile.hub
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     environment:
       HUB_GRPC_ADDR: "0.0.0.0:9443"
       HUB_HTTP_ADDR: "0.0.0.0:9444"
@@ -205,6 +221,8 @@ services:
   traefik:
     image: traefik:v3.3
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     command:
       - "--api.insecure=true"
       - "--providers.file.directory=/etc/traefik/dynamic"

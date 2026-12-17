@@ -53,6 +53,8 @@ final class DockerInventoryController extends Controller
             abort(403, 'Insufficient permissions to adopt containers.');
         }
 
+        $this->forbidSystemContainer($container, 'adopt');
+
         $container->forceFill([
             'managed_type' => 'adopted',
             'managed_owner' => 'Adopted Workload',
@@ -89,6 +91,8 @@ final class DockerInventoryController extends Controller
         if (! $resolver->hasPermission($actor, $workspace, Permission::ContainersOperate)) {
             abort(403, 'Insufficient permissions to resize containers.');
         }
+
+        $this->forbidSystemContainer($container, 'resize');
 
         $validated = $request->validate([
             'resource_plan_id' => ['required', 'uuid', 'exists:resource_plans,id'],
@@ -134,6 +138,8 @@ final class DockerInventoryController extends Controller
         if (! $resolver->hasPermission($actor, $workspace, Permission::ContainersOperate)) {
             abort(403, 'Insufficient permissions to update containers.');
         }
+
+        $this->forbidSystemContainer($container, 'modify');
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
@@ -187,6 +193,8 @@ final class DockerInventoryController extends Controller
         if (! $resolver->hasPermission($actor, $workspace, Permission::ContainersOperate)) {
             abort(403, 'Insufficient permissions to operate containers.');
         }
+
+        $this->forbidSystemContainer($container, $action);
 
         if (! in_array($action, ['start', 'pause', 'unpause', 'stop', 'restart', 'remove'], true)) {
             abort(422, 'Unsupported container action.');
@@ -866,6 +874,7 @@ final class DockerInventoryController extends Controller
     private function formatContainer(Container $c): array
     {
         $nodeIp = $c->node !== null ? $c->node->private_ip : '100.64.0.2';
+        $isSystem = $c->isSystem();
 
         return [
             'id' => $c->id,
@@ -873,8 +882,9 @@ final class DockerInventoryController extends Controller
             'name' => $c->name,
             'node_name' => $c->node !== null ? $c->node->name : 'unknown',
             'image' => $c->image,
-            'managed' => $c->managed_type !== null,
-            'managed_owner' => $c->managed_owner,
+            'managed' => $isSystem || $c->managed_type !== null,
+            'is_system' => $isSystem,
+            'managed_owner' => $isSystem ? 'Control Plane' : $c->managed_owner,
             'state' => $c->state,
             'plan_name' => $c->resourcePlan !== null ? $c->resourcePlan->name : 'Unassigned',
             'cpu_pct' => round($c->cpu_pct, 1),
@@ -958,6 +968,13 @@ final class DockerInventoryController extends Controller
             'exposed_ports' => $img->exposed_ports,
             'layers_count' => $img->layers_count,
         ];
+    }
+
+    private function forbidSystemContainer(Container $container, string $verb): void
+    {
+        if ($container->isSystem()) {
+            abort(403, "Dockhub control plane container '{$container->name}' is protected and cannot be modified ({$verb}). Manage control plane services from the host CLI instead.");
+        }
     }
 
     private function actor(Request $request): User

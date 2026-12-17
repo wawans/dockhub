@@ -72,7 +72,7 @@ Core design objectives:
 
 ### 3.2 Worker & Build Nodes (`services/agent/cmd/dockhub-agent`)
 * Runs as a native **`systemd` service** (single static Go binary, ~15–25 MB RAM) so it survives Docker daemon restarts and accesses `/var/run/docker.sock`, host metrics (`gopsutil`), filesystem quota detection (`xfs+pquota` vs `ext4`), and host shell PTY cleanly.
-* Supports **All-in-One Single-Server Mode** for small setups (installing `dockhub-agent` alongside the Control Plane on 1 VPS, then disabling `runtime`/`builder` roles on the Manager once additional workers join).
+* Supports **Standalone Single-Server Mode** (`install-manager.sh --standalone` / `DOCKHUB_STANDALONE=1`, see [ADR-006](adr/006-standalone-single-node-mode.md)) for single-VPS setups: installs the Control Plane and self-enrolls a co-located `dockhub-agent` (`runtime` + `builder`, `max_concurrent_builds = 1`, connected via `127.0.0.1:9443`, publishing app ports on the Docker bridge gateway when no mesh VPN is present). Control Plane containers are labeled `dockhub.system=true` and protected from UI mutation. When scaling out later, `dockhub server enable-mesh --mesh-ip <ip>` upgrades the host to multi-node private mesh without reinstall, and the UI suggests moving the `builder` role off the Control Plane once a second server joins.
 
 ---
 
@@ -213,14 +213,14 @@ All destinations execute via standard S3 API with `provider_preset` for UI auto-
 ### 11.1 Control Plane Packaging (`deploy/docker-compose.prod.yml`)
 Installed via `install-manager.sh` into `/opt/dockhub`:
 * Containers: `traefik`, `dockhub-web`, `dockhub-api` (FrankenPHP), `dockhub-horizon` (same image), `dockhub-reverb` (same image), `dockhub-hub` (Go), `postgres`, `redis`.
-* Public ports: **ONLY `80` and `443`**. `dockhub-hub` gRPC `9443` binds exclusively to mesh `private_ip`.
+* Public ports: **ONLY `80` and `443`**. `dockhub-hub` gRPC `9443` binds strictly to `127.0.0.1` (for a local standalone agent) plus the Control Plane private mesh IP (`CONTROL_PLANE_MESH_IP`, deduplicated when set to `127.0.0.1`)—never `0.0.0.0` public. All Control Plane services carry `dockhub.system=true`.
 
 ### 11.2 Unified Go Binaries (Exactly 3 Binaries Total)
 To avoid CLI fragmentation, `services/agent` compiles cleanly into **3 focused binaries**:
 1. **`dockhub-agent`** — Worker/Builder `systemd` daemon (`enroll`, `run`, `status`).
 2. **`dockhub-hub`** — Control Plane internal gRPC/WS daemon running inside `docker-compose.prod.yml`.
 3. **`dockhub`** — Single unified CLI binary serving both:
-   * **Control Plane Host Operations (`dockhub server ...` & `dockhub traefik ...`):** `server init-admin`, `server reset-password [--reset-2fa]`, `server restart [service]`, `server update --version=vX.Y.Z` (detached 6-step updater), `server health`, `server restore --from-s3`, `traefik restart` (recreate Control Plane Traefik container with latest `traefik.yml` & `.env.traefik`), `traefik rollback` (restore `.bak` static config/env and restart Traefik).
+   * **Control Plane Host Operations (`dockhub server ...` & `dockhub traefik ...`):** `server init-admin`, `server reset-password [--reset-2fa]`, `server create-enrollment-token`, `server enable-mesh --mesh-ip <ip>` (non-breaking standalone → multi-node upgrade), `server restart [service]`, `server update --version=vX.Y.Z` (detached 6-step updater; also updates the local standalone `dockhub-agent`), `server health`, `server restore --from-s3`, `traefik restart` (recreate Control Plane Traefik container with latest `traefik.yml` & `.env.traefik`), `traefik rollback` (restore `.bak` static config/env and restart Traefik).
    * **Developer Remote CLI (Milestone 7, via PAT):** `login`, `deploy`, `logs -f`, `exec`, `nodes ls`, `env set`.
 
 ### 11.3 Web UI Self-Update (`dockhub server update` — 6 Steps)

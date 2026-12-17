@@ -253,6 +253,23 @@ func scanLinesCRorLF(data []byte, atEOF bool) (advance int, token []byte, err er
 	return 0, nil, nil
 }
 
+// FormatHostPortBind formats a Docker `-p` / Compose `ports:` ephemeral host port mapping
+// bound to a specific non-wildcard private IP (IPv4 or IPv6), e.g. `172.17.0.1:0:8080` or
+// `[fd7a::1]:0:8080`. Falls back to `0:<port>` when bindIP is empty or invalid.
+func FormatHostPortBind(bindIP string, containerPort int) string {
+	clean := strings.TrimSpace(bindIP)
+	if clean == "" || strings.HasPrefix(clean, "-") {
+		return fmt.Sprintf("0:%d", containerPort)
+	}
+	if parsed := net.ParseIP(strings.Trim(clean, "[]")); parsed != nil {
+		if parsed.To4() != nil {
+			return fmt.Sprintf("%s:0:%d", parsed.To4().String(), containerPort)
+		}
+		return fmt.Sprintf("[%s]:0:%d", parsed.String(), containerPort)
+	}
+	return fmt.Sprintf("%s:0:%d", clean, containerPort)
+}
+
 // BuildDeployRunArgs builds safe `docker run` argument slices with log rotation, labels, and port binding.
 func BuildDeployRunArgs(spec DeployImageSpec, containerName, envFilePath string) ([]string, error) {
 	imageRef := strings.TrimSpace(spec.ImageRef)
@@ -289,12 +306,7 @@ func BuildDeployRunArgs(spec DeployImageSpec, containerName, envFilePath string)
 	}
 
 	if spec.ExposedPort > 0 {
-		bindIP := strings.TrimSpace(spec.BindIP)
-		if bindIP != "" && !strings.HasPrefix(bindIP, "-") {
-			args = append(args, "-p", fmt.Sprintf("%s:0:%d", bindIP, spec.ExposedPort))
-		} else {
-			args = append(args, "-p", fmt.Sprintf("0:%d", spec.ExposedPort))
-		}
+		args = append(args, "-p", FormatHostPortBind(spec.BindIP, spec.ExposedPort))
 	}
 
 	args = append(args,
@@ -640,11 +652,7 @@ func BuildComposeOverride(opts ComposeOverrideOptions) (string, []ComposeContain
 		if !svc.HasPorts && !svc.SkipHostPortPublishing && len(portsToPublish) > 0 {
 			b.WriteString("    ports:\n")
 			for _, p := range portsToPublish {
-				if cleanBindIP != "" {
-					fmt.Fprintf(&b, "      - %q\n", fmt.Sprintf("%s:0:%d", cleanBindIP, p))
-				} else {
-					fmt.Fprintf(&b, "      - %q\n", fmt.Sprintf("0:%d", p))
-				}
+				fmt.Fprintf(&b, "      - %q\n", FormatHostPortBind(cleanBindIP, p))
 			}
 		}
 		b.WriteString("    labels:\n")

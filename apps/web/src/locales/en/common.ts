@@ -128,6 +128,28 @@ export const en = {
         'System updates, resource plans, Git connections, SMTP, SSO/OIDC, users, and roles.',
     },
   },
+  nodes: {
+    controlPlaneBadge: 'Control plane',
+    multiNodeBuilderBanner: {
+      title: 'Move builds off the control plane',
+      description:
+        'You now have multiple servers connected, and {{name}} still has the Build Server role enabled. Move builds to a worker or dedicated build server to keep the control plane responsive.',
+      action: 'Open node settings',
+    },
+    loopbackMeshRequired: {
+      title: 'Enable private mesh networking first',
+      description:
+        'This server was installed in standalone mode ({{addr}}). Remote servers cannot connect until you bind the control plane to a private mesh IP (Tailscale, Headscale, or WireGuard).',
+      commandLabel: 'Run this command on your control plane server',
+      note: 'Your local server keeps running without re-enrolling. Refresh status after the command finishes to add remote servers.',
+      refresh: 'Refresh status',
+    },
+  },
+  containers: {
+    systemBadge: 'Control plane',
+    showSystem: 'Show system',
+    protectedNotice: 'Protected control plane service — manage via the host CLI.',
+  },
   settings: {
     general: {
       timezoneLabel: 'Default Timezone',

@@ -126,6 +126,28 @@ export const id = {
         'Pembaruan sistem, paket resource, koneksi Git, SMTP, SSO/OIDC, pengguna, dan peran.',
     },
   },
+  nodes: {
+    controlPlaneBadge: 'Control plane',
+    multiNodeBuilderBanner: {
+      title: 'Pindahkan build dari control plane',
+      description:
+        'Anda kini memiliki beberapa server terhubung, dan {{name}} masih mengaktifkan peran Build Server. Pindahkan proses build ke worker atau build server khusus agar control plane tetap responsif.',
+      action: 'Buka pengaturan server',
+    },
+    loopbackMeshRequired: {
+      title: 'Aktifkan jaringan mesh privat terlebih dahulu',
+      description:
+        'Server ini terpasang dalam mode standalone ({{addr}}). Server jarak jauh belum dapat terhubung sebelum Anda mengikat control plane ke IP mesh privat (Tailscale, Headscale, atau WireGuard).',
+      commandLabel: 'Jalankan perintah ini di server control plane Anda',
+      note: 'Server lokal Anda akan tetap berjalan tanpa mendaftar ulang. Muat ulang status setelah perintah selesai untuk menambahkan server jarak jauh.',
+      refresh: 'Muat ulang status',
+    },
+  },
+  containers: {
+    systemBadge: 'Control plane',
+    showSystem: 'Tampilkan sistem',
+    protectedNotice: 'Layanan control plane dilindungi — kelola melalui CLI di host.',
+  },
   settings: {
     general: {
       timezoneLabel: 'Zona Waktu Default',

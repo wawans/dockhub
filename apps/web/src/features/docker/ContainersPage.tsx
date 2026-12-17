@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -39,6 +40,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import {
@@ -47,6 +49,7 @@ import {
   Eye,
   FileCode2,
   FileText,
+  Lock,
   MoreHorizontal,
   Pause,
   Pencil,
@@ -107,6 +110,7 @@ export function ContainersTable({ fixedNodeName, allowedNames }: ContainersTable
   const [scopeFilters, setScopeFilters] = useState<string[]>([]);
   const [nodeOwnerFilter, setNodeOwnerFilter] = useState<string>('all');
   const [stateFilter, setStateFilter] = useState<string>('all');
+  const [showSystem, setShowSystem] = useState(false);
 
   const [detailTarget, setDetailTarget] = useState<ContainerItem | null>(null);
   const [editTarget, setEditTarget] = useState<ContainerItem | null>(null);
@@ -137,29 +141,40 @@ export function ContainersTable({ fixedNodeName, allowedNames }: ContainersTable
     return list;
   }, [containers, fixedNodeName, allowedNames]);
 
-  const nodeOptions = useMemo(
-    () => Array.from(new Set(scopedContainers.map((c) => c.nodeName))),
+  const systemContainersCount = useMemo(
+    () => scopedContainers.filter((c) => Boolean(c.isSystem)).length,
     [scopedContainers],
+  );
+  const visibleScopedContainers = useMemo(
+    () => (showSystem ? scopedContainers : scopedContainers.filter((c) => !c.isSystem)),
+    [scopedContainers, showSystem],
+  );
+
+  const nodeOptions = useMemo(
+    () => Array.from(new Set(visibleScopedContainers.map((c) => c.nodeName))),
+    [visibleScopedContainers],
   );
   const ownerOptions = useMemo(
     () =>
       Array.from(
-        new Set(scopedContainers.map((c) => c.managedOwner).filter((v): v is string => Boolean(v))),
+        new Set(
+          visibleScopedContainers.map((c) => c.managedOwner).filter((v): v is string => Boolean(v)),
+        ),
       ),
-    [scopedContainers],
+    [visibleScopedContainers],
   );
   const stateOptions = useMemo(
-    () => Array.from(new Set(scopedContainers.map((c) => c.state))),
-    [scopedContainers],
+    () => Array.from(new Set(visibleScopedContainers.map((c) => c.state))),
+    [visibleScopedContainers],
   );
 
   const rows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return scopedContainers.filter((c) => {
+    return visibleScopedContainers.filter((c) => {
       if (scopeFilters.length > 0) {
         const matchesScope =
           (scopeFilters.includes('managed') && c.managed) ||
-          (scopeFilters.includes('unmanaged') && !c.managed);
+          (scopeFilters.includes('unmanaged') && !c.managed && !c.isSystem);
         if (!matchesScope) return false;
       }
       if (!fixedNodeName && nodeOwnerFilter !== 'all') {
@@ -178,7 +193,14 @@ export function ContainersTable({ fixedNodeName, allowedNames }: ContainersTable
       }
       return true;
     });
-  }, [scopedContainers, fixedNodeName, scopeFilters, nodeOwnerFilter, stateFilter, searchQuery]);
+  }, [
+    visibleScopedContainers,
+    fixedNodeName,
+    scopeFilters,
+    nodeOwnerFilter,
+    stateFilter,
+    searchQuery,
+  ]);
 
   const liveDetail = detailTarget
     ? (containers.find((c) => c.id === detailTarget.id) ?? detailTarget)
@@ -277,6 +299,50 @@ export function ContainersTable({ fixedNodeName, allowedNames }: ContainersTable
   };
 
   const renderRowActions = (c: ContainerItem) => {
+    if (c.isSystem) {
+      return (
+        <div className="flex flex-wrap items-center gap-1">
+          <Button
+            size="icon-sm"
+            variant="outline"
+            title="View detail"
+            aria-label="View detail"
+            onClick={() => setDetailTarget(c)}
+          >
+            <Eye className="size-3.5" />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="icon-sm"
+                variant="outline"
+                title="Inspect system container"
+                aria-label="Inspect system container"
+              >
+                <MoreHorizontal className="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => setDetailTarget(c)}>
+                  <Eye />
+                  <span>View Detail</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setLogsTarget(c)}>
+                  <FileText />
+                  <span>Stream Logs</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setInspectTarget(c)}>
+                  <FileCode2 />
+                  <span>Inspect JSON</span>
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      );
+    }
+
     const running = isRunningState(c.state);
     const paused = c.state === 'paused';
 
@@ -459,11 +525,21 @@ export function ContainersTable({ fixedNodeName, allowedNames }: ContainersTable
       header: 'Node / Owner',
       sortValue: (c) => `${c.nodeName} ${c.managedOwner ?? ''}`,
       cell: (c) => (
-        <div>
+        <div className="flex flex-col gap-0.5">
           <div className="font-mono text-xs text-foreground">{c.nodeName}</div>
-          <div className="text-[11px] text-muted-foreground">
-            {c.managedOwner ?? 'Unmanaged container'}
-          </div>
+          {c.isSystem ? (
+            <Badge
+              variant="outline"
+              className="w-fit gap-1 border-brand/40 bg-brand/10 text-[10px] text-brand"
+            >
+              <Lock className="size-2.5" />
+              <span>{t('containers.systemBadge')}</span>
+            </Badge>
+          ) : (
+            <div className="text-[11px] text-muted-foreground">
+              {c.managedOwner ?? 'Unmanaged container'}
+            </div>
+          )}
         </div>
       ),
     },
@@ -532,15 +608,31 @@ export function ContainersTable({ fixedNodeName, allowedNames }: ContainersTable
                 {
                   value: 'managed',
                   label: 'Managed',
-                  count: scopedContainers.filter((c) => c.managed).length,
+                  count: visibleScopedContainers.filter((c) => c.managed).length,
                 },
                 {
                   value: 'unmanaged',
                   label: 'Adoptable',
-                  count: scopedContainers.filter((c) => !c.managed).length,
+                  count: visibleScopedContainers.filter((c) => !c.managed && !c.isSystem).length,
                 },
               ]}
             />
+
+            {systemContainersCount > 0 && (
+              <div className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1">
+                <Switch
+                  id={`show-system-containers-${fixedNodeName ?? 'all'}`}
+                  checked={showSystem}
+                  onCheckedChange={setShowSystem}
+                />
+                <Label
+                  htmlFor={`show-system-containers-${fixedNodeName ?? 'all'}`}
+                  className="cursor-pointer text-xs font-normal text-muted-foreground"
+                >
+                  {t('containers.showSystem')} ({systemContainersCount})
+                </Label>
+              </div>
+            )}
 
             {!fixedNodeName && (
               <Select value={nodeOwnerFilter} onValueChange={setNodeOwnerFilter}>
@@ -662,66 +754,73 @@ export function ContainersTable({ fixedNodeName, allowedNames }: ContainersTable
         footer={
           liveDetail && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {isRunningState(liveDetail.state) ? (
+              {liveDetail.isSystem ? (
+                <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Lock className="size-3.5 text-brand" />
+                  <span>{t('containers.protectedNotice')}</span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isRunningState(liveDetail.state) ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleLifecycle(liveDetail, 'pause')}
+                    >
+                      <Pause data-icon="inline-start" />
+                      <span>Pause</span>
+                    </Button>
+                  ) : liveDetail.state === 'paused' ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleLifecycle(liveDetail, 'unpause')}
+                    >
+                      <Play data-icon="inline-start" />
+                      <span>Resume</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="default"
+                      onClick={() => handleLifecycle(liveDetail, 'start')}
+                    >
+                      <Play data-icon="inline-start" />
+                      <span>Start</span>
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => handleLifecycle(liveDetail, 'pause')}
+                    onClick={() => handleLifecycle(liveDetail, 'restart')}
                   >
-                    <Pause data-icon="inline-start" />
-                    <span>Pause</span>
+                    <RotateCw data-icon="inline-start" />
+                    <span>Restart</span>
                   </Button>
-                ) : liveDetail.state === 'paused' ? (
+                  {liveDetail.state !== 'stopped' && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleLifecycle(liveDetail, 'stop')}
+                    >
+                      <Square data-icon="inline-start" />
+                      <span>Stop</span>
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => handleLifecycle(liveDetail, 'unpause')}
+                    onClick={() => {
+                      const target = liveDetail;
+                      setDetailTarget(null);
+                      openEditModal(target);
+                    }}
                   >
-                    <Play data-icon="inline-start" />
-                    <span>Resume</span>
+                    <Pencil data-icon="inline-start" />
+                    <span>Edit</span>
                   </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="default"
-                    onClick={() => handleLifecycle(liveDetail, 'start')}
-                  >
-                    <Play data-icon="inline-start" />
-                    <span>Start</span>
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleLifecycle(liveDetail, 'restart')}
-                >
-                  <RotateCw data-icon="inline-start" />
-                  <span>Restart</span>
-                </Button>
-                {liveDetail.state !== 'stopped' && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleLifecycle(liveDetail, 'stop')}
-                  >
-                    <Square data-icon="inline-start" />
-                    <span>Stop</span>
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    const target = liveDetail;
-                    setDetailTarget(null);
-                    openEditModal(target);
-                  }}
-                >
-                  <Pencil data-icon="inline-start" />
-                  <span>Edit</span>
-                </Button>
-              </div>
+                </div>
+              )}
               <Button variant="outline" onClick={() => setDetailTarget(null)}>
                 Close
               </Button>

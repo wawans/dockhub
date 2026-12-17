@@ -64,6 +64,8 @@ export interface NodeEnrollmentTokenResult {
   id: string;
   token: string;
   installCommand: string;
+  hubMeshAddr?: string;
+  hubIsLoopback?: boolean;
   meshProvider: 'tailscale' | 'headscale' | 'custom';
   presetRoles: ('runtime' | 'builder')[];
   presetMaxConcurrentBuilds: number;
@@ -81,6 +83,7 @@ export interface NodeItem {
   privateIp: string;
   publicIp: string | null;
   enableDirectEdge: boolean;
+  isControlPlane?: boolean;
   architecture: 'amd64' | 'arm64';
   supportsDiskQuota: boolean;
   diskCleanupThresholdPct: number;
@@ -125,6 +128,7 @@ export interface GeneralSettings {
   instanceName: string;
   panelUrl: string;
   hubMeshAddr: string;
+  hubIsLoopback?: boolean;
   defaultMeshProvider: 'tailscale' | 'headscale' | 'custom';
   timezone: string;
   syncTraefikPanelConfig: boolean;
@@ -316,6 +320,7 @@ export interface ContainerItem {
   nodeName: string;
   image: string;
   managed: boolean;
+  isSystem?: boolean;
   managedOwner: string | null;
   state: StatusKind;
   planName: string;

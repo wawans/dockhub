@@ -71,6 +71,7 @@ final class ExchangeEnrollmentTokenAction
                 'private_ip' => $privateIp,
                 'public_ip' => $publicIp,
                 'enable_direct_edge' => false,
+                'is_control_plane' => (bool) $token->preset_is_control_plane,
                 'architecture' => $architecture,
                 'supports_disk_quota' => $supportsDiskQuota,
                 'disk_cleanup_threshold_pct' => 85,
