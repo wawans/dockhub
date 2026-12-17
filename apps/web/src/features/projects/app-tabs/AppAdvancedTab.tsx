@@ -40,8 +40,10 @@ import {
   Webhook,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 export function AppAdvancedTab({ app }: { app: ApplicationItem }) {
+  const { t } = useTranslation();
   const toast = useToast();
   const updateApp = useUpdateApplication();
   const regenHook = useRegenerateDeployHook();
@@ -261,27 +263,26 @@ export function AppAdvancedTab({ app }: { app: ApplicationItem }) {
         <CardHeader>
           <CardTitle className="inline-flex items-center gap-2">
             <HeartPulse className="size-4 text-brand" />
-            <span>Custom Health Check</span>
+            <span>{t('apps.healthCheck.title')}</span>
           </CardTitle>
-          <CardDescription>
-            Verify new containers return HTTP 2xx before switching live traffic.
-          </CardDescription>
+          <CardDescription>{t('apps.healthCheck.description')}</CardDescription>
         </CardHeader>
         <CardContent>
           <FieldGroup>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <Field className="sm:col-span-2 lg:col-span-1">
-                <FieldLabel htmlFor="adv-hc-path">Health Check Path</FieldLabel>
+                <FieldLabel htmlFor="adv-hc-path">{t('apps.healthCheck.pathLabel')}</FieldLabel>
                 <Input
                   id="adv-hc-path"
                   value={healthPath}
                   onChange={(e) => setHealthPath(e.target.value)}
-                  placeholder="/up"
+                  placeholder={t('apps.healthCheck.pathPlaceholder')}
                   className="font-mono text-xs"
                 />
+                <FieldDescription>{t('apps.healthCheck.pathHint')}</FieldDescription>
               </Field>
               <Field>
-                <FieldLabel htmlFor="adv-hc-int">Interval (sec)</FieldLabel>
+                <FieldLabel htmlFor="adv-hc-int">{t('apps.healthCheck.intervalLabel')}</FieldLabel>
                 <Input
                   id="adv-hc-int"
                   type="number"
@@ -292,7 +293,9 @@ export function AppAdvancedTab({ app }: { app: ApplicationItem }) {
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="adv-hc-timeout">Timeout (sec)</FieldLabel>
+                <FieldLabel htmlFor="adv-hc-timeout">
+                  {t('apps.healthCheck.timeoutLabel')}
+                </FieldLabel>
                 <Input
                   id="adv-hc-timeout"
                   type="number"
@@ -303,7 +306,9 @@ export function AppAdvancedTab({ app }: { app: ApplicationItem }) {
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="adv-hc-retries">Retries</FieldLabel>
+                <FieldLabel htmlFor="adv-hc-retries">
+                  {t('apps.healthCheck.retriesLabel')}
+                </FieldLabel>
                 <Input
                   id="adv-hc-retries"
                   type="number"

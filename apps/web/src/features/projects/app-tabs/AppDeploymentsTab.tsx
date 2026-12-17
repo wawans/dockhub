@@ -31,6 +31,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { canRollbackDeployment } from '@/lib/deployments';
 import {
   AlertTriangle,
   FileText,
@@ -250,7 +251,7 @@ export function ScopedDeploymentsPanel({
             {d.isPinned ? <PinOff data-icon="inline-start" /> : <Pin data-icon="inline-start" />}
             <span>{d.isPinned ? 'Unpin' : 'Pin'}</span>
           </Button>
-          {!d.isActive && (
+          {canRollbackDeployment(d) && (
             <Button
               size="sm"
               variant="outline"
@@ -360,7 +361,7 @@ export function ScopedDeploymentsPanel({
               >
                 Logs
               </Button>
-              {!d.isActive && (
+              {canRollbackDeployment(d) && (
                 <Button
                   size="sm"
                   variant="outline"

@@ -134,4 +134,20 @@ export const id = {
       timezoneEmpty: 'Zona waktu tidak ditemukan.',
     },
   },
+  apps: {
+    healthCheck: {
+      title: 'Pemeriksaan Kesehatan',
+      description:
+        'Pastikan container baru siap sebelum trafik dialihkan. Isi path HTTP (wajib 2xx/3xx) atau kosongkan untuk memeriksa kesiapan koneksi port aplikasi.',
+      pathLabel: 'Path Pemeriksaan Kesehatan',
+      pathPlaceholder: 'Kosongkan untuk cek port (mis. /health)',
+      pathHint:
+        'Kosongkan untuk memeriksa koneksi port aplikasi, atau isi path HTTP (mis. /health atau /up).',
+      intervalLabel: 'Interval (detik)',
+      timeoutLabel: 'Batas Waktu (detik)',
+      retriesLabel: 'Percobaan Ulang',
+      pathMeta: 'Cek HTTP: {{path}}',
+      tcpPortMeta: 'Cek koneksi port (TCP)',
+    },
+  },
 } as const;

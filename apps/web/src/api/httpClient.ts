@@ -60,6 +60,7 @@ import type {
   VolumeItem,
   WorkspaceSummary,
 } from '@/api/types';
+import { defaultHealthCheckPath } from '@/lib/deployments';
 
 export interface DockhubApiClient {
   login(input: { email: string; password: string; totpCode?: string }): Promise<LoginResult>;
@@ -864,7 +865,10 @@ function mapApplication(raw: Record<string, unknown>): ApplicationItem {
       pushToDeploy: Boolean(adv.pushToDeploy ?? true),
       namespaceContainerNames: Boolean(adv.namespaceContainerNames ?? false),
       deployHookUrl: String(adv.deployHookUrl ?? ''),
-      healthCheckPath: String(adv.healthCheckPath ?? '/up'),
+      healthCheckPath:
+        adv.healthCheckPath !== undefined && adv.healthCheckPath !== null
+          ? String(adv.healthCheckPath)
+          : defaultHealthCheckPath(String(raw.build_type ?? '')),
       healthCheckIntervalSec: Number(adv.healthCheckIntervalSec ?? 10),
       healthCheckTimeoutSec: Number(adv.healthCheckTimeoutSec ?? 3),
       healthCheckRetries: Number(adv.healthCheckRetries ?? 3),

@@ -6263,6 +6263,47 @@
                             }
                         }
                     },
+                    "422": {
+                        "description": "An error\n\nAn error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string",
+                                                    "description": "Error overview.",
+                                                    "examples": [
+                                                        "Cannot rollback to a failed deployment."
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
+                                            ]
+                                        },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string",
+                                                    "description": "Error overview.",
+                                                    "examples": [
+                                                        "Cannot rollback to an in-progress deployment."
+                                                    ]
+                                                }
+                                            },
+                                            "required": [
+                                                "message"
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
                     "409": {
                         "description": "An error",
                         "content": {
@@ -17202,6 +17243,56 @@
                                         "properties": {
                                             "namespaceContainerNames": {
                                                 "type": "boolean"
+                                            },
+                                            "healthCheckPath": {
+                                                "type": [
+                                                    "string",
+                                                    "null"
+                                                ],
+                                                "maxLength": 255
+                                            },
+                                            "healthCheckIntervalSec": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 300
+                                            },
+                                            "healthCheckTimeoutSec": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 300
+                                            },
+                                            "healthCheckRetries": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100
+                                            },
+                                            "customStartCommand": {
+                                                "type": [
+                                                    "string",
+                                                    "null"
+                                                ],
+                                                "maxLength": 1000
+                                            },
+                                            "customBuildCommand": {
+                                                "type": [
+                                                    "string",
+                                                    "null"
+                                                ],
+                                                "maxLength": 1000
+                                            },
+                                            "customDeployCommand": {
+                                                "type": [
+                                                    "string",
+                                                    "null"
+                                                ],
+                                                "maxLength": 1000
+                                            },
+                                            "customPostDeployCommand": {
+                                                "type": [
+                                                    "string",
+                                                    "null"
+                                                ],
+                                                "maxLength": 1000
                                             }
                                         }
                                     },

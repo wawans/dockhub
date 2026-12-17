@@ -418,14 +418,17 @@ func (r *Runner) executeCommand(
 				Password    string `json:"password"`
 				CACertPEM   string `json:"ca_cert_pem"`
 			} `json:"registry_auth"`
-			ExposedPort     int      `json:"exposed_port"`
-			BindIP          string   `json:"bind_ip"`
-			HealthCheckPath string   `json:"health_check_path"`
-			EnvLines        []string `json:"env_lines"`
-			Secrets         []string `json:"secrets"`
-			CPUMillicores   int32    `json:"cpu_millicores"`
-			MemoryMB        int32    `json:"memory_mb"`
-			PidsLimit       int32    `json:"pids_limit"`
+			ExposedPort           int      `json:"exposed_port"`
+			BindIP                string   `json:"bind_ip"`
+			HealthCheckPath       string   `json:"health_check_path"`
+			HealthCheckTimeoutSec int      `json:"health_check_timeout_sec"`
+			ReadinessTimeoutSec   int      `json:"readiness_timeout_sec"`
+			StartCommand          string   `json:"start_command"`
+			EnvLines              []string `json:"env_lines"`
+			Secrets               []string `json:"secrets"`
+			CPUMillicores         int32    `json:"cpu_millicores"`
+			MemoryMB              int32    `json:"memory_mb"`
+			PidsLimit             int32    `json:"pids_limit"`
 		}
 		if err := json.Unmarshal(cmd.GetPayloadJson(), &req); err != nil {
 			return nil, err
@@ -449,24 +452,27 @@ func (r *Runner) executeCommand(
 			regCAPEM = req.RegistryAuth.CACertPEM
 		}
 		res, err := r.docker.DeployImageContainer(ctx, dockerops.DeployImageSpec{
-			CommandID:         cmd.GetCommandId(),
-			DeploymentID:      req.DeploymentID,
-			ApplicationID:     req.ApplicationID,
-			EnvironmentID:     req.EnvironmentID,
-			ProjectSlug:       req.ProjectSlug,
-			AppName:           req.AppName,
-			AppSlug:           req.AppSlug,
-			ResourcePrefix:    req.ResourcePrefix,
-			ImageRef:          req.ImageRef,
-			SkipPull:          req.SkipPull,
-			RegistryAuth:      regAuth,
-			RegistryCACertPEM: regCAPEM,
-			ExposedPort:       req.ExposedPort,
-			BindIP:            req.BindIP,
-			HealthCheckPath:   req.HealthCheckPath,
-			EnvLines:          req.EnvLines,
-			SecretValues:      req.Secrets,
-			Limits:            limits,
+			CommandID:             cmd.GetCommandId(),
+			DeploymentID:          req.DeploymentID,
+			ApplicationID:         req.ApplicationID,
+			EnvironmentID:         req.EnvironmentID,
+			ProjectSlug:           req.ProjectSlug,
+			AppName:               req.AppName,
+			AppSlug:               req.AppSlug,
+			ResourcePrefix:        req.ResourcePrefix,
+			ImageRef:              req.ImageRef,
+			SkipPull:              req.SkipPull,
+			RegistryAuth:          regAuth,
+			RegistryCACertPEM:     regCAPEM,
+			ExposedPort:           req.ExposedPort,
+			BindIP:                req.BindIP,
+			HealthCheckPath:       req.HealthCheckPath,
+			HealthCheckTimeoutSec: req.HealthCheckTimeoutSec,
+			ReadinessTimeoutSec:   req.ReadinessTimeoutSec,
+			StartCommand:          req.StartCommand,
+			EnvLines:              req.EnvLines,
+			SecretValues:          req.Secrets,
+			Limits:                limits,
 		}, func(line string) {
 			emitProgress(req.DeploymentID, line)
 		})
@@ -575,6 +581,8 @@ func (r *Runner) executeCommand(
 			ExposedPort             int      `json:"exposed_port"`
 			BindIP                  string   `json:"bind_ip"`
 			HealthCheckPath         string   `json:"health_check_path"`
+			HealthCheckTimeoutSec   int      `json:"health_check_timeout_sec"`
+			ReadinessTimeoutSec     int      `json:"readiness_timeout_sec"`
 			RemoveVolumes           bool     `json:"remove_volumes"`
 			NamespaceContainerNames bool     `json:"namespace_container_names"`
 			EnvLines                []string `json:"env_lines"`
@@ -608,6 +616,8 @@ func (r *Runner) executeCommand(
 			ExposedPort:             req.ExposedPort,
 			BindIP:                  req.BindIP,
 			HealthCheckPath:         req.HealthCheckPath,
+			HealthCheckTimeoutSec:   req.HealthCheckTimeoutSec,
+			ReadinessTimeoutSec:     req.ReadinessTimeoutSec,
 			RemoveVolumes:           req.RemoveVolumes,
 			NamespaceContainerNames: req.NamespaceContainerNames,
 			EnvLines:                req.EnvLines,

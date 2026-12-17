@@ -168,6 +168,14 @@ final class DeploymentController extends Controller
             abort(403, 'Insufficient permissions to rollback deployments.');
         }
 
+        if ($deployment->status === 'failed') {
+            abort(422, 'Cannot rollback to a failed deployment.');
+        }
+
+        if (in_array($deployment->status, ['queued', 'building', 'deploying'], true)) {
+            abort(422, 'Cannot rollback to an in-progress deployment.');
+        }
+
         if ($deployment->pruned_at !== null) {
             abort(409, 'Cannot rollback to a pruned release image.');
         }

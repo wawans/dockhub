@@ -704,3 +704,208 @@ YAML,
     expect($items->firstWhere('key', 'MINIO_ROOT_PASSWORD')['default_value'] ?? null)->toBe('minioadmin');
     expect($items->firstWhere('key', 'MINIO_REGION')['default_value'] ?? null)->toBe('us-east-1');
 });
+
+it('propagates custom start command, applies framework-aware health check defaults, and rejects rollback on failed deployments', function (): void {
+    Queue::fake();
+
+    $admin = app(InitAdminAction::class)->execute('Admin', 'admin-m6b15@example.com', 'AdminPass123!');
+    $pat = $admin->createToken('admin')->plainTextToken;
+
+    $node = Node::query()->create([
+        'name' => 'm6b15-worker-01',
+        'private_ip' => '100.64.0.91',
+        'roles' => ['runtime', 'builder'],
+        'max_concurrent_builds' => 1,
+        'architecture' => 'amd64',
+        'status' => 'online',
+        'agent_token_hash' => hash('sha256', 'm6b15-secret'),
+    ]);
+
+    $proj = $this->withToken($pat)->postJson('/api/v1/projects', [
+        'name' => 'Readiness Suite',
+        'environment' => 'production',
+    ])->assertCreated();
+    $slug = (string) $proj->json('slug');
+    $envId = (string) $proj->json('environments.0.id');
+
+    // 1. Non-Laravel apps default healthCheckPath to empty string (TCP port check), while Laravel preset defaults to /up.
+    $dockerfileApp = $this->withToken($pat)->postJson("/api/v1/projects/{$slug}/applications", [
+        'environment_id' => $envId,
+        'name' => 'react-spa',
+        'node_name' => $node->name,
+        'source_type' => 'git',
+        'repo' => 'https://github.com/acme-org/react-spa',
+        'branch' => 'main',
+        'build_type' => 'dockerfile',
+        'exposed_port' => 8080,
+    ])
+        ->assertCreated()
+        ->assertJsonPath('advanced.healthCheckPath', '')
+        ->assertJsonPath('advanced.customStartCommand', '');
+
+    $railpackApp = $this->withToken($pat)->postJson("/api/v1/projects/{$slug}/applications", [
+        'environment_id' => $envId,
+        'name' => 'node-svc',
+        'node_name' => $node->name,
+        'source_type' => 'git',
+        'repo' => 'https://github.com/acme-org/node-svc',
+        'branch' => 'main',
+        'build_type' => 'railpack',
+    ])
+        ->assertCreated()
+        ->assertJsonPath('advanced.healthCheckPath', '');
+
+    $laravelApp = $this->withToken($pat)->postJson("/api/v1/projects/{$slug}/applications", [
+        'environment_id' => $envId,
+        'name' => 'laravel-api',
+        'node_name' => $node->name,
+        'source_type' => 'git',
+        'repo' => 'https://github.com/acme-org/laravel-api',
+        'branch' => 'main',
+        'build_type' => 'laravel_preset',
+    ])
+        ->assertCreated()
+        ->assertJsonPath('advanced.healthCheckPath', '/up');
+
+    $dfAppId = (string) $dockerfileApp->json('id');
+    $laravelAppId = (string) $laravelApp->json('id');
+    $railpackAppId = (string) $railpackApp->json('id');
+    expect($railpackAppId)->not->toBe('');
+
+    // Upgrade path: non-Laravel apps that persisted the old inherited "/up" default are
+    // cleared by the data migration (readiness is now enforced), Laravel apps keep "/up".
+    $laravelOriginalConfig = Application::query()->findOrFail($laravelAppId)->advanced_config;
+    Application::query()->whereIn('id', [$railpackAppId, $laravelAppId])
+        ->update(['advanced_config' => json_encode(['healthCheckPath' => '/up', 'healthCheckRetries' => 5])]);
+    (require database_path('migrations/2026_12_17_000002_clear_inherited_laravel_health_path_on_non_laravel_apps.php'))->up();
+    expect(Application::query()->findOrFail($railpackAppId)->advanced_config)
+        ->toMatchArray(['healthCheckPath' => '', 'healthCheckRetries' => 5]);
+    expect(Application::query()->findOrFail($laravelAppId)->advanced_config['healthCheckPath'])->toBe('/up');
+    Application::query()->where('id', $laravelAppId)->update(['advanced_config' => json_encode((object) $laravelOriginalConfig)]);
+
+    // Save customStartCommand on Dockerfile app and confirm empty healthCheckPath stays empty.
+    $this->withToken($pat)
+        ->patchJson("/api/v1/applications/{$dfAppId}", [
+            'advanced' => [
+                'customStartCommand' => 'serve -s build -l 8080',
+                'healthCheckPath' => '',
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('advanced.customStartCommand', 'serve -s build -l 8080')
+        ->assertJsonPath('advanced.healthCheckPath', '');
+
+    config([
+        'dockhub.hub_internal_url' => 'http://hub.internal:9444',
+        'dockhub.hub_internal_secret' => 'hub-secret-test',
+    ]);
+
+    $dispatched = [];
+    Http::fake([
+        'http://hub.internal:9444/internal/nodes/*' => function ($request) use (&$dispatched) {
+            $data = json_decode((string) $request->body(), true);
+            $dispatched[] = [
+                'type' => $data['type'] ?? '',
+                'payload' => $data['payload'] ?? [],
+            ];
+            if (($data['type'] ?? '') === 'git_build_image') {
+                return Http::response([
+                    'ok' => true,
+                    'meta' => [
+                        'image_tag' => $data['payload']['output_image_tag'] ?? '',
+                        'image_digest' => 'sha256:spa001',
+                    ],
+                ], 200);
+            }
+
+            return Http::response([
+                'ok' => true,
+                'meta' => [
+                    'container_id' => 'ctr_spa_01',
+                    'container_name' => 'readiness-react-spa',
+                    'bound_port' => '32401',
+                    'state' => 'running',
+                ],
+            ], 200);
+        },
+    ]);
+
+    // 2. Git Dockerfile deploy carries start_command and empty health_check_path.
+    $depId = (string) $this->withToken($pat)
+        ->postJson("/api/v1/applications/{$dfAppId}/deploy")
+        ->assertCreated()
+        ->json('id');
+
+    app()->call([new ExecuteDeploymentJob($depId), 'handle']);
+
+    expect($dispatched)->toHaveCount(2);
+    expect($dispatched[0]['type'])->toBe('git_build_image');
+    expect($dispatched[1]['type'])->toBe('deploy_app');
+    expect($dispatched[1]['payload']['start_command'])->toBe('serve -s build -l 8080');
+    expect($dispatched[1]['payload']['health_check_path'])->toBe('');
+    expect($dispatched[1]['payload']['readiness_timeout_sec'])->toBeGreaterThanOrEqual(60);
+
+    // 3. Rollback preserves custom start_command and health_check_path semantics.
+    $depRecord = Deployment::query()->findOrFail($depId);
+    $depRecord->forceFill(['status' => 'superseded', 'is_active' => false])->save();
+
+    $rollbackId = (string) $this->withToken($pat)
+        ->postJson("/api/v1/deployments/{$depId}/rollback")
+        ->assertCreated()
+        ->json('id');
+
+    $dispatched = [];
+    app()->call([new ExecuteDeploymentJob($rollbackId), 'handle']);
+
+    expect($dispatched)->toHaveCount(1);
+    expect($dispatched[0]['type'])->toBe('deploy_app');
+    expect($dispatched[0]['payload']['start_command'])->toBe('serve -s build -l 8080');
+    expect($dispatched[0]['payload']['health_check_path'])->toBe('');
+
+    // 4. Laravel preset deploy defaults to health_check_path '/up' and empty start_command;
+    // clearing healthCheckPath to '' disables HTTP path check in favor of TCP readiness.
+    $laravelDepId = (string) $this->withToken($pat)
+        ->postJson("/api/v1/applications/{$laravelAppId}/deploy")
+        ->assertCreated()
+        ->json('id');
+
+    $dispatched = [];
+    app()->call([new ExecuteDeploymentJob($laravelDepId), 'handle']);
+    expect($dispatched)->toHaveCount(2);
+    expect($dispatched[1]['payload']['health_check_path'])->toBe('/up');
+    expect($dispatched[1]['payload']['start_command'])->toBe('');
+
+    $this->withToken($pat)
+        ->patchJson("/api/v1/applications/{$laravelAppId}", [
+            'advanced' => ['healthCheckPath' => ''],
+        ])
+        ->assertOk()
+        ->assertJsonPath('advanced.healthCheckPath', '');
+
+    $laravelDep2Id = (string) $this->withToken($pat)
+        ->postJson("/api/v1/applications/{$laravelAppId}/deploy")
+        ->assertCreated()
+        ->json('id');
+
+    $dispatched = [];
+    app()->call([new ExecuteDeploymentJob($laravelDep2Id), 'handle']);
+    expect($dispatched[1]['payload']['health_check_path'])->toBe('');
+
+    // 5. Rolling back a failed or in-progress deployment is rejected with 422.
+    $failedDepId = (string) $this->withToken($pat)
+        ->postJson("/api/v1/applications/{$dfAppId}/deploy")
+        ->assertCreated()
+        ->json('id');
+
+    // In-progress (queued) deployment cannot be rolled back.
+    $this->withToken($pat)
+        ->postJson("/api/v1/deployments/{$failedDepId}/rollback")
+        ->assertUnprocessable();
+
+    Deployment::query()->where('id', $failedDepId)->update(['status' => 'failed', 'is_active' => false]);
+
+    $this->withToken($pat)
+        ->postJson("/api/v1/deployments/{$failedDepId}/rollback")
+        ->assertUnprocessable()
+        ->assertJsonPath('message', 'Cannot rollback to a failed deployment.');
+});

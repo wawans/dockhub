@@ -1,8 +1,18 @@
 package dockerops
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	agentv1 "github.com/wawans/dockhub/services/agent/pkg/protocol/agentv1"
 )
@@ -346,5 +356,436 @@ func TestBuildComposeOverrideMultiPortMinIOAndVolumeSizes(t *testing.T) {
 	}
 	if sizes["huge"] != 1500000000 {
 		t.Fatalf("expected 1500000000 bytes for huge, got %d", sizes["huge"])
+	}
+}
+
+func TestBuildDeployRunArgsStartCommand(t *testing.T) {
+	baseSpec := DeployImageSpec{
+		ApplicationID: "app-1",
+		AppName:       "frontend",
+		ImageRef:      "dockhub/frontend:abc1234",
+		ExposedPort:   8080,
+		BindIP:        "100.64.0.10",
+	}
+
+	cases := []struct {
+		name     string
+		startCmd string
+		wantTail []string
+	}{
+		{
+			name:     "empty keeps image CMD",
+			startCmd: "",
+			wantTail: []string{"dockhub/frontend:abc1234"},
+		},
+		{
+			name:     "whitespace keeps image CMD",
+			startCmd: "   \t\n  ",
+			wantTail: []string{"dockhub/frontend:abc1234"},
+		},
+		{
+			name:     "custom start command overrides CMD via in-container sh -c",
+			startCmd: "serve -s build -l 8080",
+			wantTail: []string{"dockhub/frontend:abc1234", "sh", "-c", "serve -s build -l 8080"},
+		},
+		{
+			name:     "trimmed start command preserves shell args and env vars",
+			startCmd: "  gunicorn -b 0.0.0.0:$PORT 'app:create_app()'  ",
+			wantTail: []string{"dockhub/frontend:abc1234", "sh", "-c", "gunicorn -b 0.0.0.0:$PORT 'app:create_app()'"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := baseSpec
+			spec.StartCommand = tc.startCmd
+			args, err := BuildDeployRunArgs(spec, "proj-frontend-1234", "")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(args) < len(tc.wantTail) {
+				t.Fatalf("args too short: %v", args)
+			}
+			gotTail := args[len(args)-len(tc.wantTail):]
+			for i := range tc.wantTail {
+				if gotTail[i] != tc.wantTail[i] {
+					t.Fatalf("tail[%d]: want %q, got %q (full args: %v)", i, tc.wantTail[i], gotTail[i], args)
+				}
+			}
+		})
+	}
+}
+
+type stubDockerExecutor struct {
+	mu      sync.Mutex
+	calls   [][]string
+	handler func(args []string) ([]byte, []byte, error)
+}
+
+func (s *stubDockerExecutor) Run(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+	s.mu.Lock()
+	cp := append([]string(nil), args...)
+	s.calls = append(s.calls, cp)
+	s.mu.Unlock()
+	if s.handler != nil {
+		return s.handler(cp)
+	}
+	return nil, nil, nil
+}
+
+func (s *stubDockerExecutor) recordedCalls() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]string, len(s.calls))
+	copy(out, s.calls)
+	return out
+}
+
+func inspectJSON(id, name, status string, boundPort int) []byte {
+	portsBlock := `{}`
+	if boundPort > 0 {
+		portsBlock = fmt.Sprintf(`{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]}`, boundPort)
+	}
+	return []byte(fmt.Sprintf(
+		`[{"Id":"%s","Name":"/%s","Config":{"Labels":{}},"State":{"Status":"%s"},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":%s}}]`,
+		id, name, status, portsBlock,
+	))
+}
+
+func parseTestServerAddr(t *testing.T, rawURL string) (string, int) {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("parse server url %q: %v", rawURL, err)
+	}
+	host, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		t.Fatalf("split host port %q: %v", u.Host, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("parse port %q: %v", portStr, err)
+	}
+	return host, port
+}
+
+func freeClosedPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("allocate ephemeral port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func TestWaitContainerReadyEnforcement(t *testing.T) {
+	t.Run("HTTP readiness table", func(t *testing.T) {
+		var warmupHits atomic.Int32
+		cases := []struct {
+			name        string
+			healthPath  string
+			handler     http.HandlerFunc
+			wantErr     bool
+			wantErrPart string
+		}{
+			{
+				name:       "200 OK passes",
+				healthPath: "/up",
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/up" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				},
+				wantErr: false,
+			},
+			{
+				name:       "302 redirect counts as ready without following",
+				healthPath: "/",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Location", "https://unreachable.invalid/login")
+					w.WriteHeader(http.StatusFound)
+				},
+				wantErr: false,
+			},
+			{
+				name:       "warms up from 503 to 200 within timeout",
+				healthPath: "/healthz",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					if warmupHits.Add(1) < 3 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				},
+				wantErr: false,
+			},
+			{
+				name:       "persistent 502 fails rollout",
+				healthPath: "/health",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusBadGateway)
+				},
+				wantErr:     true,
+				wantErrPart: "HTTP 502",
+			},
+			{
+				name:       "persistent 404 fails rollout",
+				healthPath: "/up",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusNotFound)
+				},
+				wantErr:     true,
+				wantErrPart: "HTTP 404",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(tc.handler)
+				defer srv.Close()
+				host, port := parseTestServerAddr(t, srv.URL)
+
+				execStub := &stubDockerExecutor{
+					handler: func(args []string) ([]byte, []byte, error) {
+						if len(args) >= 1 && args[0] == "inspect" {
+							return inspectJSON("ctr-1", "app-1", "running", port), nil, nil
+						}
+						return nil, nil, nil
+					},
+				}
+				rt := NewRuntime(execStub)
+				var logs []string
+				err := rt.waitContainerReady(
+					context.Background(),
+					"ctr-1",
+					host,
+					port,
+					tc.healthPath,
+					ReadinessOptions{
+						Timeout:      250 * time.Millisecond,
+						ProbeTimeout: 100 * time.Millisecond,
+						PollInterval: 20 * time.Millisecond,
+					},
+					func(line string) { logs = append(logs, line) },
+				)
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("expected error, got nil (logs: %v)", logs)
+					}
+					if tc.wantErrPart != "" && !strings.Contains(err.Error(), tc.wantErrPart) {
+						t.Fatalf("expected error containing %q, got %q", tc.wantErrPart, err.Error())
+					}
+				} else if err != nil {
+					t.Fatalf("expected nil error, got %v (logs: %v)", err, logs)
+				}
+			})
+		}
+	})
+
+	t.Run("TCP readiness succeeds on open port and fails on closed port", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen tcp: %v", err)
+		}
+		defer func() { _ = ln.Close() }()
+		go func() {
+			for {
+				conn, aErr := ln.Accept()
+				if aErr != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+		openPort := ln.Addr().(*net.TCPAddr).Port
+
+		execStub := &stubDockerExecutor{
+			handler: func(_ []string) ([]byte, []byte, error) {
+				return inspectJSON("ctr-tcp", "app-tcp", "running", openPort), nil, nil
+			},
+		}
+		rt := NewRuntime(execStub)
+		if err := rt.waitContainerReady(
+			context.Background(),
+			"ctr-tcp",
+			"127.0.0.1",
+			openPort,
+			"",
+			ReadinessOptions{Timeout: 300 * time.Millisecond, ProbeTimeout: 100 * time.Millisecond, PollInterval: 20 * time.Millisecond},
+			nil,
+		); err != nil {
+			t.Fatalf("expected TCP check to pass on open port, got %v", err)
+		}
+
+		closedPort := freeClosedPort(t)
+		execClosed := &stubDockerExecutor{
+			handler: func(_ []string) ([]byte, []byte, error) {
+				return inspectJSON("ctr-closed", "app-closed", "running", closedPort), nil, nil
+			},
+		}
+		rtClosed := NewRuntime(execClosed)
+		err = rtClosed.waitContainerReady(
+			context.Background(),
+			"ctr-closed",
+			"127.0.0.1",
+			closedPort,
+			"",
+			ReadinessOptions{Timeout: 180 * time.Millisecond, ProbeTimeout: 80 * time.Millisecond, PollInterval: 20 * time.Millisecond},
+			nil,
+		)
+		if err == nil {
+			t.Fatalf("expected TCP check on closed port to fail rollout, got nil")
+		}
+		if !strings.Contains(err.Error(), "TCP connect") {
+			t.Fatalf("expected TCP connect failure error, got %q", err.Error())
+		}
+	})
+
+	t.Run("worker container without bound port succeeds when running", func(t *testing.T) {
+		execStub := &stubDockerExecutor{
+			handler: func(_ []string) ([]byte, []byte, error) {
+				return inspectJSON("ctr-worker", "queue-worker", "running", 0), nil, nil
+			},
+		}
+		rt := NewRuntime(execStub)
+		if err := rt.waitContainerReady(
+			context.Background(),
+			"ctr-worker",
+			"127.0.0.1",
+			0,
+			"/up",
+			ReadinessOptions{Timeout: 200 * time.Millisecond, PollInterval: 20 * time.Millisecond},
+			nil,
+		); err != nil {
+			t.Fatalf("expected portless worker container to pass when running, got %v", err)
+		}
+	})
+
+	t.Run("exited container fails immediately", func(t *testing.T) {
+		execStub := &stubDockerExecutor{
+			handler: func(_ []string) ([]byte, []byte, error) {
+				return inspectJSON("ctr-dead", "crash-app", "exited", 0), nil, nil
+			},
+		}
+		rt := NewRuntime(execStub)
+		err := rt.waitContainerReady(
+			context.Background(),
+			"ctr-dead",
+			"127.0.0.1",
+			8080,
+			"/up",
+			ReadinessOptions{Timeout: 5 * time.Second, PollInterval: 20 * time.Millisecond},
+			nil,
+		)
+		if err == nil || !strings.Contains(err.Error(), "exited during rollout") {
+			t.Fatalf("expected exited error, got %v", err)
+		}
+	})
+
+	t.Run("respects context cancellation", func(t *testing.T) {
+		closedPort := freeClosedPort(t)
+		execStub := &stubDockerExecutor{
+			handler: func(_ []string) ([]byte, []byte, error) {
+				return inspectJSON("ctr-cancel", "cancel-app", "running", closedPort), nil, nil
+			},
+		}
+		rt := NewRuntime(execStub)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancel()
+		err := rt.waitContainerReady(
+			ctx,
+			"ctr-cancel",
+			"127.0.0.1",
+			closedPort,
+			"",
+			ReadinessOptions{Timeout: 30 * time.Second, ProbeTimeout: 50 * time.Millisecond, PollInterval: 20 * time.Millisecond},
+			nil,
+		)
+		if err == nil {
+			t.Fatalf("expected context deadline error, got nil")
+		}
+	})
+}
+
+func TestDeployImageContainerCleansUpFailedCandidateAndPreservesPrevious(t *testing.T) {
+	closedPort := freeClosedPort(t)
+	execStub := &stubDockerExecutor{
+		handler: func(args []string) ([]byte, []byte, error) {
+			if len(args) == 0 {
+				return nil, nil, nil
+			}
+			switch args[0] {
+			case "image":
+				return []byte("sha256:abc123"), nil, nil
+			case "ps":
+				// Simulate an already-running previous release container.
+				return []byte("prev-live-ctr\n"), nil, nil
+			case "run":
+				return []byte("cand-fail-ctr\n"), nil, nil
+			case "inspect":
+				return inspectJSON("cand-fail-ctr", "proj-web-cand", "running", closedPort), nil, nil
+			case "rm":
+				return []byte("ok"), nil, nil
+			default:
+				return nil, nil, nil
+			}
+		},
+	}
+
+	rt := NewRuntime(execStub)
+	var logs []string
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+
+	res, err := rt.DeployImageContainer(ctx, DeployImageSpec{
+		DeploymentID:          "01950000-0000-7000-8000-00000000cafe",
+		ApplicationID:         "app-123",
+		ProjectSlug:           "proj",
+		AppName:               "web",
+		AppSlug:               "web",
+		ImageRef:              "dockhub/web:v2",
+		SkipPull:              true,
+		ExposedPort:           8080,
+		BindIP:                "127.0.0.1",
+		StartCommand:          "serve -s build -l 8080",
+		ReadinessTimeoutSec:   1,
+		HealthCheckTimeoutSec: 1,
+	}, func(line string) {
+		logs = append(logs, line)
+	})
+	if err == nil || res != nil {
+		t.Fatalf("expected failed rollout, got res=%+v err=%v", res, err)
+	}
+
+	var sawRunWithCmd, sawCandidateCleanup, sawPreviousTouched bool
+	for _, call := range execStub.recordedCalls() {
+		joined := strings.Join(call, " ")
+		if len(call) >= 4 && call[0] == "run" &&
+			call[len(call)-3] == "sh" && call[len(call)-2] == "-c" && call[len(call)-1] == "serve -s build -l 8080" {
+			sawRunWithCmd = true
+		}
+		if len(call) >= 3 && call[0] == "rm" && call[1] == "-f" && call[2] == "cand-fail-ctr" {
+			sawCandidateCleanup = true
+		}
+		if (call[0] == "rm" || call[0] == "stop") && strings.Contains(joined, "prev-live-ctr") {
+			sawPreviousTouched = true
+		}
+	}
+	if !sawRunWithCmd {
+		t.Fatalf("expected docker run to pass custom start command via sh -c, calls=%v", execStub.recordedCalls())
+	}
+	if !sawCandidateCleanup {
+		t.Fatalf("expected failed candidate container to be removed via docker rm -f, calls=%v", execStub.recordedCalls())
+	}
+	if sawPreviousTouched {
+		t.Fatalf("previous live container must NOT be stopped or removed on candidate failure, calls=%v", execStub.recordedCalls())
+	}
+	joinedLogs := strings.Join(logs, "\n")
+	if !strings.Contains(joinedLogs, "keeping previous release online") {
+		t.Fatalf("expected log indicating previous release stays online, got:\n%s", joinedLogs)
 	}
 }

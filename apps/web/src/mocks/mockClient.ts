@@ -2930,7 +2930,7 @@ export const mockApiClient: DockhubApiClient = {
         pushToDeploy: input.sourceType === 'git',
         namespaceContainerNames: false,
         deployHookUrl: `https://panel.dockhub.id/api/v1/hooks/deploy/dh_hk_${Date.now().toString(36)}`,
-        healthCheckPath: isCompose ? '' : '/up',
+        healthCheckPath: input.buildType === 'laravel_preset' ? '/up' : '',
         healthCheckIntervalSec: 15,
         healthCheckTimeoutSec: 3,
         healthCheckRetries: 3,
@@ -3149,6 +3149,14 @@ export const mockApiClient: DockhubApiClient = {
   async rollbackDeployment(id) {
     const target = deployments.find((d) => d.id === id);
     if (!target) throw new Error('Deployment not found');
+    if (
+      target.status === 'failed' ||
+      target.status === 'queued' ||
+      target.status === 'building' ||
+      target.status === 'deploying'
+    ) {
+      throw new Error('Cannot rollback to a failed or in-progress deployment.');
+    }
     deployments = deployments.map((d) =>
       d.appName === target.appName
         ? {

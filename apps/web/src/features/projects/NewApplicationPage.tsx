@@ -183,7 +183,7 @@ export function NewApplicationPage({
   const [rootDir, setRootDir] = useState('/');
   const [watchPathsText, setWatchPathsText] = useState('');
   const [useRepoRootContext, setUseRepoRootContext] = useState(false);
-  const [buildEngine, setBuildEngine] = useState<GitBuildEngine>('laravel_preset');
+  const [buildEngine, setBuildEngine] = useState<GitBuildEngine>('railpack');
   const [phpRuntime, setPhpRuntime] = useState<'frankenphp' | 'fpm_nginx'>('frankenphp');
   const [dockerfilePath, setDockerfilePath] = useState('Dockerfile');
   const [composeFilePath, setComposeFilePath] = useState('docker-compose.yml');
