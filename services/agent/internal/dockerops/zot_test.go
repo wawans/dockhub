@@ -30,7 +30,7 @@ func TestZotResourceNamesAndImageRef(t *testing.T) {
 }
 
 func TestBuildZotConfigAndRunArgs(t *testing.T) {
-	cfgBytes, err := BuildZotConfigJSON(true)
+	cfgBytes, err := BuildZotConfigJSON(true, false)
 	if err != nil {
 		t.Fatalf("BuildZotConfigJSON failed: %v", err)
 	}

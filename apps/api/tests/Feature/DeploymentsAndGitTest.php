@@ -508,6 +508,8 @@ it('persists build_config paths and executes git compose and git buildkit deploy
     expect($dispatched[1]['url'])->toContain($runtimeNode->id);
     expect($dispatched[1]['payload']['skip_pull'])->toBeFalse();
     expect($dispatched[1]['payload']['registry_auth']['username'])->toBe('zot-bot');
+    // Legacy plain-HTTP Zot gets no CA (it is only sent for managed HTTPS registries).
+    expect($dispatched[1]['payload']['registry_auth']['ca_cert_pem'])->toBe('');
     // M6B-14: the configured application port is published and injected as PORT for Dockhub-built apps.
     expect($dispatched[1]['payload']['exposed_port'])->toBe(3000);
     expect($dispatched[1]['payload']['env_lines'])->toContain('PORT=3000');

@@ -77,6 +77,11 @@
 * **Build Container Isolation:**
   * BuildKit / Railpack builds run in isolated containers with strict CPU/RAM limits (`max_concurrent_builds` semaphore, default `1`), **never** `--network=host`, and firewall/iptables egress rules blocking cloud metadata (`169.254.169.254`) during builds.
   * Build-time environment secrets are passed strictly via BuildKit `--secret` mounts (never baked into image layers or `ARG` history).
+* **Managed Zot Registry TLS (`M6B-13`):**
+  * Managed Zot is served over **HTTPS on the private mesh IP only** using a per-registry ECDSA P-256 server certificate (SAN = mesh IP, `extendedKeyUsage=serverAuth`, 825 days) signed by the **Dockhub Internal CA**. The CA private key never leaves the Control Plane.
+  * The registry's own TLS key is written once to the Zot host (`/var/lib/dockhub/zot/<id>/tls.key`, `0600`). Like the htpasswd hash, it is scoped to that single registry, so it is not a cross-system secret. Re-issue it by clicking **Redeploy**.
+  * Every build or deploy that pushes to or pulls from a managed HTTPS registry receives the public CA certificate (`registry_auth.ca_cert_pem`). The agent validates it (must be a CA certificate, safe `host:port` path) and installs it idempotently at `/etc/docker/certs.d/<mesh-ip:port>/ca.crt`. Docker reads that path per connection, so no daemon restart and **no `insecure-registries`** are needed. Readiness probes verify against the internal CA and never use `InsecureSkipVerify`.
+  * If no Internal CA is configured, Zot falls back to plain HTTP with a visible warning, and the Registries page tells the user to redeploy.
 * **Self-Update Integrity (`dockhub server update` & `UpgradeAgent`):**
   * Restricted exclusively to **Super Admins** (protected by Sudo Mode) and **official release sources only** (`ghcr.io/wawans/dockhub-*` and official GitHub Releases). Arbitrary update URLs are rejected.
   * Strict SemVer tag validation (`^v\d+\.\d+\.\d+$`) and mandatory **SHA-256 checksum verification** against the official release manifest before executing any binary swap or container restart.

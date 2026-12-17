@@ -87,6 +87,17 @@ Detailed Protobuf definitions live in [`contracts/proto/agent/v1/agent.proto`](.
 
 ---
 
+### 3.1 Private Registry TLS Payload Fields (`M6B-13`)
+These JSON command payloads (`payload_json`) carry optional TLS material for Dockhub-managed Zot registries:
+
+| Command | Field | Purpose |
+| :--- | :--- | :--- |
+| `registry_deploy` | `tls_cert_pem`, `tls_key_pem` | Per-registry server certificate and key signed by the Internal CA. When both are set, Zot serves HTTPS and the returned `registry_url` is `https://<mesh-ip>:<port>`. |
+| `registry_deploy` | `ca_cert_pem` | Internal CA certificate. Used for the TLS readiness probe and trusted for the local daemon. |
+| `git_build_image`, `deploy_app` | `registry_auth.ca_cert_pem` | Internal CA certificate. Sent only for managed `https://` registries. The agent installs it at `/etc/docker/certs.d/<host:port>/ca.crt` before `docker login`. |
+
+Older agents ignore these fields, so a registry stays on HTTP until both the agent and the control plane are updated and the registry is redeployed.
+
 ## 4. Security & Resilience Invariants
 1. **Idempotency (`command_id`):** Every mutating RPC carries a UUIDv7 `command_id`. Agents track active/recent command IDs to prevent duplicate deploys, backups, or cron executions across transient reconnects.
 2. **Exponential Backoff + Jitter:** On disconnect, agents reconnect with `1s → 2s → 4s → max 30s + jitter`, then immediately run `SyncInventory`. Existing containers on worker nodes keep running uninterrupted while Control Plane is offline or upgrading.

@@ -168,6 +168,7 @@ type BuildGitSpec struct {
 	TargetPlatform     string
 	PushToRegistry     bool
 	RegistryAuth       *agentv1.RegistryAuth
+	RegistryCACertPEM  string // Dockhub internal CA for managed HTTPS registries (optional)
 	BuildSecrets       map[string]string
 	SecretValues       []string
 }
@@ -309,7 +310,7 @@ func (e *Engine) BuildFromGit(
 	if spec.PushToRegistry && spec.RegistryAuth != nil {
 		var authCleanup func()
 		var authErr error
-		authEnv, authCleanup, authErr = dockerops.PrepareEphemeralDockerAuth(ctx, e.DockerBinary, spec.RegistryAuth, scrubber)
+		authEnv, authCleanup, authErr = dockerops.PrepareEphemeralDockerAuth(ctx, e.DockerBinary, spec.RegistryAuth, spec.RegistryCACertPEM, scrubber)
 		if authErr != nil {
 			return nil, authErr
 		}

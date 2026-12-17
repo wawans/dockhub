@@ -416,6 +416,7 @@ func (r *Runner) executeCommand(
 				RegistryURL string `json:"registry_url"`
 				Username    string `json:"username"`
 				Password    string `json:"password"`
+				CACertPEM   string `json:"ca_cert_pem"`
 			} `json:"registry_auth"`
 			ExposedPort     int      `json:"exposed_port"`
 			BindIP          string   `json:"bind_ip"`
@@ -438,31 +439,34 @@ func (r *Runner) executeCommand(
 			}
 		}
 		var regAuth *agentv1.RegistryAuth
+		regCAPEM := ""
 		if req.RegistryAuth != nil && strings.TrimSpace(req.RegistryAuth.RegistryURL) != "" {
 			regAuth = &agentv1.RegistryAuth{
 				RegistryUrl: req.RegistryAuth.RegistryURL,
 				Username:    req.RegistryAuth.Username,
 				Password:    req.RegistryAuth.Password,
 			}
+			regCAPEM = req.RegistryAuth.CACertPEM
 		}
 		res, err := r.docker.DeployImageContainer(ctx, dockerops.DeployImageSpec{
-			CommandID:       cmd.GetCommandId(),
-			DeploymentID:    req.DeploymentID,
-			ApplicationID:   req.ApplicationID,
-			EnvironmentID:   req.EnvironmentID,
-			ProjectSlug:     req.ProjectSlug,
-			AppName:         req.AppName,
-			AppSlug:         req.AppSlug,
-			ResourcePrefix:  req.ResourcePrefix,
-			ImageRef:        req.ImageRef,
-			SkipPull:        req.SkipPull,
-			RegistryAuth:    regAuth,
-			ExposedPort:     req.ExposedPort,
-			BindIP:          req.BindIP,
-			HealthCheckPath: req.HealthCheckPath,
-			EnvLines:        req.EnvLines,
-			SecretValues:    req.Secrets,
-			Limits:          limits,
+			CommandID:         cmd.GetCommandId(),
+			DeploymentID:      req.DeploymentID,
+			ApplicationID:     req.ApplicationID,
+			EnvironmentID:     req.EnvironmentID,
+			ProjectSlug:       req.ProjectSlug,
+			AppName:           req.AppName,
+			AppSlug:           req.AppSlug,
+			ResourcePrefix:    req.ResourcePrefix,
+			ImageRef:          req.ImageRef,
+			SkipPull:          req.SkipPull,
+			RegistryAuth:      regAuth,
+			RegistryCACertPEM: regCAPEM,
+			ExposedPort:       req.ExposedPort,
+			BindIP:            req.BindIP,
+			HealthCheckPath:   req.HealthCheckPath,
+			EnvLines:          req.EnvLines,
+			SecretValues:      req.Secrets,
+			Limits:            limits,
 		}, func(line string) {
 			emitProgress(req.DeploymentID, line)
 		})
@@ -505,18 +509,21 @@ func (r *Runner) executeCommand(
 				RegistryURL string `json:"registry_url"`
 				Username    string `json:"username"`
 				Password    string `json:"password"`
+				CACertPEM   string `json:"ca_cert_pem"`
 			} `json:"registry_auth"`
 		}
 		if err := json.Unmarshal(cmd.GetPayloadJson(), &req); err != nil {
 			return nil, err
 		}
 		var regAuth *agentv1.RegistryAuth
+		regCAPEM := ""
 		if req.RegistryAuth != nil && strings.TrimSpace(req.RegistryAuth.RegistryURL) != "" {
 			regAuth = &agentv1.RegistryAuth{
 				RegistryUrl: req.RegistryAuth.RegistryURL,
 				Username:    req.RegistryAuth.Username,
 				Password:    req.RegistryAuth.Password,
 			}
+			regCAPEM = req.RegistryAuth.CACertPEM
 		}
 		res, err := r.builder.BuildFromGit(ctx, builder.BuildGitSpec{
 			CommandID:          cmd.GetCommandId(),
@@ -533,6 +540,7 @@ func (r *Runner) executeCommand(
 			TargetPlatform:     req.TargetPlatform,
 			PushToRegistry:     req.PushToRegistry,
 			RegistryAuth:       regAuth,
+			RegistryCACertPEM:  regCAPEM,
 			BuildSecrets:       map[string]string(req.BuildSecrets),
 			SecretValues:       req.Secrets,
 		}, func(line string) {
@@ -1020,6 +1028,9 @@ func (r *Runner) executeCommand(
 			Username     string `json:"username"`
 			HtpasswdHash string `json:"htpasswd_hash"`
 			Architecture string `json:"architecture"`
+			TLSCertPEM   string `json:"tls_cert_pem"`
+			TLSKeyPEM    string `json:"tls_key_pem"`
+			CACertPEM    string `json:"ca_cert_pem"`
 		}
 		if err := json.Unmarshal(cmd.GetPayloadJson(), &req); err != nil {
 			return nil, err
@@ -1033,6 +1044,9 @@ func (r *Runner) executeCommand(
 			Username:     req.Username,
 			HtpasswdHash: req.HtpasswdHash,
 			Architecture: req.Architecture,
+			TLSCertPEM:   req.TLSCertPEM,
+			TLSKeyPEM:    req.TLSKeyPEM,
+			CACertPEM:    req.CACertPEM,
 		}, func(line string) {
 			emitProgress("registry:"+req.RegistryID, line)
 		})

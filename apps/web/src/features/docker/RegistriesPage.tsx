@@ -153,7 +153,7 @@ export function RegistriesPage() {
     const isManagedZot = mode === 'zot';
     const targetNode = nodes.find((n) => n.name === zotNode) ?? nodes[0];
     const resolvedZotUrl = targetNode
-      ? `http://${targetNode.privateIp}:${zotPort}`
+      ? `https://${targetNode.privateIp}:${zotPort}`
       : (editing?.url ?? '');
     const payload = {
       name:
@@ -247,6 +247,11 @@ export function RegistriesPage() {
         <div className="flex flex-col gap-0.5">
           <span className="font-medium text-foreground">{r.name}</span>
           <span className="font-mono text-xs text-muted-foreground">{r.url}</span>
+          {r.isManagedZot && r.url.startsWith('http://') && (
+            <span className="text-xs text-status-warning">
+              Not using HTTPS. Other servers can't push to it. Redeploy to enable HTTPS.
+            </span>
+          )}
         </div>
       ),
     },
@@ -555,10 +560,10 @@ export function RegistriesPage() {
                   <FieldDescription>
                     Binds strictly to private mesh{' '}
                     <code className="font-mono">
-                      http://{selectedZotNode.privateIp}:{zotPort}
+                      https://{selectedZotNode.privateIp}:{zotPort}
                     </code>{' '}
-                    (never public 0.0.0.0) with persistent Docker volume storage and auto-generated
-                    bcrypt authentication.
+                    (never public 0.0.0.0) with HTTPS from the Dockhub internal CA, persistent
+                    Docker volume storage and auto-generated bcrypt authentication.
                   </FieldDescription>
                 )}
               </Field>
