@@ -6,6 +6,7 @@ namespace App\Domains\Docker\Jobs;
 
 use App\Domains\Docker\Models\ContainerRegistry;
 use App\Domains\Nodes\Services\HubClient;
+use App\Domains\Nodes\Services\InternalCertificateAuthority;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -30,7 +31,7 @@ final class DeployZotRegistryJob implements ShouldQueue
         public readonly int $port = 5000,
     ) {}
 
-    public function handle(HubClient $hub): void
+    public function handle(HubClient $hub, InternalCertificateAuthority $ca): void
     {
         $registry = ContainerRegistry::query()
             ->with('managedNode')
@@ -60,6 +61,22 @@ final class DeployZotRegistryJob implements ShouldQueue
         $plainPassword = (string) ($registry->password_encrypted ?? '');
         $htpasswdHash = $plainPassword !== '' ? password_hash($plainPassword, PASSWORD_BCRYPT) : '';
 
+        // HTTPS via the Dockhub internal CA so every node's Docker daemon can push/pull without
+        // `insecure-registries` (agents install the CA under /etc/docker/certs.d/<ip:port>/).
+        $tls = null;
+        if ($ca->isAvailable()) {
+            try {
+                $tls = $ca->issueServerCertificate("dockhub-registry-{$registry->id}", [$bindIp]);
+                $this->appendLog($registry, '['.now()->toIso8601String()."] [tls] Issued an HTTPS certificate for {$bindIp} from the Dockhub internal CA (valid {$tls['expires_in_days']} days)");
+            } catch (Throwable $e) {
+                $this->markFailed($registry, 'Could not issue a TLS certificate for the registry: '.$e->getMessage());
+
+                return;
+            }
+        } else {
+            $this->appendLog($registry, '['.now()->toIso8601String().'] [warn] Dockhub internal CA is not configured; the registry will use plain HTTP and Docker will refuse pushes from other servers.');
+        }
+
         try {
             $res = $hub->dispatchCommand(
                 nodeId: $node->id,
@@ -73,6 +90,9 @@ final class DeployZotRegistryJob implements ShouldQueue
                     'username' => $username,
                     'htpasswd_hash' => $htpasswdHash,
                     'architecture' => $node->architecture,
+                    'tls_cert_pem' => $tls['cert_pem'] ?? '',
+                    'tls_key_pem' => $tls['key_pem'] ?? '',
+                    'ca_cert_pem' => $tls['ca_cert_pem'] ?? '',
                 ],
                 timeoutSeconds: 180,
                 requireConnected: true,
@@ -95,7 +115,7 @@ final class DeployZotRegistryJob implements ShouldQueue
             $volumeName = is_string($meta['volume_name'] ?? null) ? trim($meta['volume_name']) : null;
             $registryUrl = is_string($meta['registry_url'] ?? null) && trim($meta['registry_url']) !== ''
                 ? trim($meta['registry_url'])
-                : "http://{$bindIp}:{$this->port}";
+                : ($tls !== null ? 'https' : 'http')."://{$bindIp}:{$this->port}";
 
             $logs = is_array($registry->deploy_logs) ? $registry->deploy_logs : [];
             $logs[] = '['.now()->toIso8601String()."] [done] Managed Zot active at {$registryUrl}";

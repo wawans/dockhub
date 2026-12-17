@@ -9,6 +9,7 @@ use App\Domains\Docker\Jobs\DeployZotRegistryJob;
 use App\Domains\Docker\Models\ContainerRegistry;
 use App\Domains\Nodes\Models\Node;
 use App\Domains\Nodes\Services\HubClient;
+use App\Domains\Nodes\Services\InternalCertificateAuthority;
 use App\Domains\Security\Actions\RecordAuditLogAction;
 use App\Domains\Security\Services\SsrfGuard;
 use App\Domains\Workspaces\Enums\Permission;
@@ -79,7 +80,7 @@ final class ContainerRegistryController extends Controller
                 ]);
             }
 
-            $url = "http://{$managedNode->private_ip}:{$port}";
+            $url = (app(InternalCertificateAuthority::class)->isAvailable() ? 'https' : 'http')."://{$managedNode->private_ip}:{$port}";
         } else {
             $url = trim((string) ($validated['url'] ?? ''));
             if ($url === '') {

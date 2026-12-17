@@ -3,7 +3,10 @@ package dockerops
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +31,16 @@ type DeployZotSpec struct {
 	HtpasswdHash string // One-way bcrypt hash only (never plaintext password)
 	Architecture string
 	ConfigDir    string // Optional override for unit tests; defaults to /var/lib/dockhub/zot/<tail4>
+	// TLS material issued by the Dockhub internal CA (optional). With both cert and key the
+	// registry serves HTTPS so Docker on every node can push/pull without insecure-registries.
+	TLSCertPEM string
+	TLSKeyPEM  string
+	CACertPEM  string
+}
+
+// TLSEnabled reports whether the spec carries a server certificate and key.
+func (s DeployZotSpec) TLSEnabled() bool {
+	return strings.TrimSpace(s.TLSCertPEM) != "" && strings.TrimSpace(s.TLSKeyPEM) != ""
 }
 
 // DeployZotResult reports the live container & endpoint details of a deployed Zot registry.
@@ -66,11 +79,18 @@ func ZotResourceNames(registryID string) (containerName, volumeName, suffix stri
 	return containerName, volumeName, suffix
 }
 
-// BuildZotConfigJSON builds Zot v2 configuration with garbage collection and optional htpasswd auth.
-func BuildZotConfigJSON(withAuth bool) ([]byte, error) {
+// BuildZotConfigJSON builds Zot v2 configuration with garbage collection, optional htpasswd auth
+// and optional TLS (certificate and key mounted at /etc/zot/tls.crt and /etc/zot/tls.key).
+func BuildZotConfigJSON(withAuth, withTLS bool) ([]byte, error) {
 	httpCfg := map[string]any{
 		"address": "0.0.0.0",
 		"port":    "5000",
+	}
+	if withTLS {
+		httpCfg["tls"] = map[string]any{
+			"cert": "/etc/zot/tls.crt",
+			"key":  "/etc/zot/tls.key",
+		}
 	}
 	if withAuth {
 		httpCfg["auth"] = map[string]any{
@@ -182,7 +202,8 @@ func DeployZotRegistry(ctx context.Context, spec DeployZotSpec, onLog func(strin
 		return nil, fmt.Errorf("create zot config dir: %w", err)
 	}
 	withAuth := strings.TrimSpace(spec.Username) != "" && strings.TrimSpace(spec.HtpasswdHash) != ""
-	cfgJSON, err := BuildZotConfigJSON(withAuth)
+	withTLS := spec.TLSEnabled()
+	cfgJSON, err := BuildZotConfigJSON(withAuth, withTLS)
 	if err != nil {
 		return nil, fmt.Errorf("build zot config: %w", err)
 	}
@@ -195,6 +216,17 @@ func DeployZotRegistry(ctx context.Context, spec DeployZotSpec, onLog func(strin
 			return nil, fmt.Errorf("write zot htpasswd: %w", err)
 		}
 		emit("[step 3/5] Enabled HTTP basic authentication (one-way bcrypt htpasswd)")
+	}
+	if withTLS {
+		if err := writeZotTLSMaterial(configDir, spec.TLSCertPEM, spec.TLSKeyPEM); err != nil {
+			return nil, err
+		}
+		emit("[step 3/5] Enabled HTTPS with a certificate issued by the Dockhub internal CA")
+	} else {
+		// Remove stale TLS files from a previous deployment so config and files stay consistent.
+		_ = os.Remove(filepath.Join(configDir, "tls.crt"))
+		_ = os.Remove(filepath.Join(configDir, "tls.key"))
+		emit("[step 3/5] WARNING: no internal CA certificate provided; serving plain HTTP (cross-server pushes will be rejected by Docker)")
 	}
 
 	// Step 4/5: Replace existing container and start Zot bound strictly to private IP
@@ -216,9 +248,17 @@ func DeployZotRegistry(ctx context.Context, spec DeployZotSpec, onLog func(strin
 	}
 
 	// Step 5/5: Verify Zot /v2/ readiness probe (expect 200 OK or 401 Unauthorized)
-	probeURL := fmt.Sprintf("http://%s:%d/v2/", bindIP, port)
+	scheme := "http"
+	if withTLS {
+		scheme = "https"
+	}
+	probeURL := fmt.Sprintf("%s://%s:%d/v2/", scheme, bindIP, port)
+	probeClient, err := zotProbeClient(withTLS, spec.CACertPEM)
+	if err != nil {
+		return nil, err
+	}
 	emit(fmt.Sprintf("[step 5/5] Verifying OCI registry health at %s...", probeURL))
-	if err := waitForZotReady(ctx, probeURL, 20*time.Second); err != nil {
+	if err := waitForZotReady(ctx, probeClient, probeURL, 20*time.Second); err != nil {
 		// Capture container tail logs to aid troubleshooting
 		if logsOut, logErr := exec.CommandContext(ctx, "docker", "logs", "--tail", "20", containerName).CombinedOutput(); logErr == nil {
 			for _, l := range strings.Split(strings.TrimSpace(string(logsOut)), "\n") {
@@ -230,7 +270,15 @@ func DeployZotRegistry(ctx context.Context, spec DeployZotSpec, onLog func(strin
 		return nil, fmt.Errorf("zot health check failed: %w", err)
 	}
 
-	registryURL := fmt.Sprintf("http://%s:%d", bindIP, port)
+	registryURL := fmt.Sprintf("%s://%s:%d", scheme, bindIP, port)
+	if withTLS {
+		// Trust the registry on this node too (builds and pulls that run where Zot lives).
+		if changed, caErr := EnsureRegistryCA(registryURL, spec.CACertPEM); caErr != nil {
+			emit("[warn] Could not install registry CA for the local Docker daemon: " + caErr.Error())
+		} else if changed {
+			emit(fmt.Sprintf("[tls] Trusted the Dockhub internal CA for %s:%d in %s", bindIP, port, DockerCertsDir))
+		}
+	}
 	emit(fmt.Sprintf("[ready] Managed Zot registry is online at %s (container %s)", registryURL, containerName))
 
 	return &DeployZotResult{
@@ -277,8 +325,45 @@ func runStreamingCommand(ctx context.Context, bin string, args []string, emit fu
 	return cmd.Wait()
 }
 
-func waitForZotReady(ctx context.Context, probeURL string, timeout time.Duration) error {
+// writeZotTLSMaterial writes the registry certificate (0644) and private key (0600) into configDir.
+func writeZotTLSMaterial(configDir, certPEM, keyPEM string) error {
+	certBlock, _ := pem.Decode([]byte(strings.TrimSpace(certPEM)))
+	if certBlock == nil || certBlock.Type != "CERTIFICATE" {
+		return errors.New("zot TLS certificate is not a valid PEM certificate")
+	}
+	keyBlock, _ := pem.Decode([]byte(strings.TrimSpace(keyPEM)))
+	if keyBlock == nil || !strings.Contains(keyBlock.Type, "PRIVATE KEY") {
+		return errors.New("zot TLS key is not a valid PEM private key")
+	}
+	if _, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM)); err != nil {
+		return fmt.Errorf("zot TLS certificate and key do not match: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "tls.crt"), []byte(strings.TrimSpace(certPEM)+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write zot tls.crt: %w", err)
+	}
+	keyPath := filepath.Join(configDir, "tls.key")
+	if err := os.WriteFile(keyPath, []byte(strings.TrimSpace(keyPEM)+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write zot tls.key: %w", err)
+	}
+	return os.Chmod(keyPath, 0o600)
+}
+
+// zotProbeClient returns an HTTP client for the readiness probe. With TLS it verifies the
+// registry certificate against the Dockhub internal CA (never InsecureSkipVerify).
+func zotProbeClient(withTLS bool, caPEM string) (*http.Client, error) {
 	client := &http.Client{Timeout: 2 * time.Second}
+	if !withTLS {
+		return client, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+		return nil, errors.New("zot TLS enabled but no valid internal CA certificate was provided")
+	}
+	client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	return client, nil
+}
+
+func waitForZotReady(ctx context.Context, client *http.Client, probeURL string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 

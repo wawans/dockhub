@@ -7,7 +7,7 @@
 - **Active Milestone:** **Milestone 6B — MVP Production Hardening & Release Readiness (`M6B-01` – `M6B-11`: 10/11 `[x]`, `M6B-10` `[~]` awaiting user-authorized push & clean-VPS live smoke test)** *(Blueprint: `docs/production-readiness-plan.md`)*
 - **Current Phase:** **All local MVP code, security, runtime, packaging, frontend hardening, M7 future-proof hygiene, AND Milestone 8 Public Website + Documentation (`dockhubmesh.tech`) COMPLETE & VERIFIED.** Ready for user-authorized `git push` on both `dockhub` and `dockhub-website`, GitHub Actions CI run, Cloudflare Pages connection, `v0.0.1` open-source release tag, and clean-VPS smoke test.
 - **Scope Guardrail:** Strictly capped at **Milestone 6 (`v0.0.1` Open Source Release)** + **Milestone 8 (`dockhubmesh.tech` Website & Docs)**. **Milestone 7** remains restricted to lightweight future-proof prep only (`M6B-11` complete).
-- **Active Branch:** `fix/deploy-git-app-port` (stacked on `fix/deploy-git-build-payload-timeout`, off `main`; never pushed without explicit user instruction)
+- **Active Branch:** `fix/registry-zot-tls` (stacked: `main` → `fix/deploy-git-build-payload-timeout` → `fix/deploy-git-app-port` → `fix/registry-zot-tls`; never pushed without explicit user instruction)
 - **Repository:** `github.com/wawans/dockhub` (`git@github.com:wawans/dockhub.git`) · Website: `github.com/wawans/dockhub-website` (sibling repo `../dockhub-website`, domain `https://dockhubmesh.tech`)
 - **Repository Status:** Open Source — **Apache-2.0** (`LICENSE`), starting at **`v0.0.1`**
 
@@ -217,7 +217,8 @@
 ## In Progress
 - **`M6B-12` done on branch `fix/deploy-git-build-payload-timeout` (not pushed):** Live smoke test on `panel.dockhubmesh.tech` (3 OCI nodes, Tailscale) found that Git builds failed for every app without build-time env vars (`build_secrets` encoded as `[]`) and every build > 15s (hub discarded `timeout_seconds` > 300 and fell back to 15s). Fixed in `apps/api/app/Domains/Deployments/Jobs/ExecuteDeploymentJob.php`, `services/agent/internal/agent/{json_map.go,runner.go}`, `services/agent/internal/hub/{command_timeout.go,server.go}` with regression tests. Verified: `go vet ./...`, `go test -race ./...`, Pint, Larastan (changed file), full Pest 34/34.
 - **`M6B-14` done on stacked branch `fix/deploy-git-app-port` (not pushed):** Application Port field for Git apps (New Application + Source tab, `apps/web/src/lib/ports.ts`), automatic `PORT=<exposed_port>` injection for Git deploys/rollbacks (user `PORT` wins). Verified: Biome, tsc, Vitest 21/21, Pint, Larastan, Pest 34/34.
-- **`M6B-10` (External Release & Clean-VPS Smoke Test):** Live cluster is up; remaining live blockers tracked as `M6B-13` (Zot over HTTP; plan: Zot TLS cert signed by the existing Internal CA + agents install `ca.crt` into `/etc/docker/certs.d/<mesh-ip:port>/`) and `M6B-15` (start command / health gating / defaults).
+- **`M6B-13` done on stacked branch `fix/registry-zot-tls` (not pushed):** Managed Zot now serves HTTPS with a per-registry cert from the Internal CA (`apps/api/app/Domains/Nodes/Services/InternalCertificateAuthority.php`, `DeployZotRegistryJob`), agents trust it via `/etc/docker/certs.d/<host:port>/ca.crt` (`services/agent/internal/dockerops/registry_trust.go`, `zot.go`), builds/deploys carry `registry_auth.ca_cert_pem`. Real Zot+Docker TLS e2e passed locally. Docs: `docs/security.md` §5, `docs/agent-protocol.md` §3.1.
+- **`M6B-10` (External Release & Clean-VPS Smoke Test):** Remaining live findings tracked as `M6B-15` (start command / health gating / defaults). After release, existing HTTP registries must be upgraded with **Redeploy** (agents first).
 
 ## Blockers / Open Decisions
 - **None in code.** Remaining actions require explicit user action:
@@ -227,9 +228,9 @@
 - Never run `git push` without explicit user instruction.
 
 ## Next Concrete Action
-1. Review and merge `fix/deploy-git-build-payload-timeout` then `fix/deploy-git-app-port` (Squash & Merge, in that order), then cut a patch release (e.g. `v0.0.2`) so `panel.dockhubmesh.tech` picks up the API + hub + agent fixes (agents must be updated too).
-2. Fix `M6B-13` (Zot TLS via Internal CA) next — it blocks cross-node Git deploys.
-3. **Resume Prompt for Next Session / Agent:** *"Read `AGENTS.md`, `docs/STATE.md`, `docs/TASKS.md`, then continue with `M6B-13` (Zot TLS via Internal CA) from the live smoke-test findings."*
+1. Review and merge `fix/deploy-git-build-payload-timeout`, then `fix/deploy-git-app-port`, then `fix/registry-zot-tls` (Squash & Merge, in that order), then cut a patch release (e.g. `v0.0.2`) so `panel.dockhubmesh.tech` picks up the API + hub + agent fixes (agents must be updated too).
+2. After the patch release: update agents on all nodes, click **Redeploy** on existing Managed Zot registries, then re-run the cross-node Git deploy smoke test (build on `oci-efa-x1`, run on `oci-efa-z1`). Next code task: `M6B-15`.
+3. **Resume Prompt for Next Session / Agent:** *"Read `AGENTS.md`, `docs/STATE.md`, `docs/TASKS.md`, then continue with `M6B-15` from the live smoke-test findings."*
 
 ## Environment Notes
 - Target runtimes: PHP `8.4`, Node `22`, Go `1.24+`, PostgreSQL `17`, Redis `7` / Valkey `8`, Traefik `v3`.

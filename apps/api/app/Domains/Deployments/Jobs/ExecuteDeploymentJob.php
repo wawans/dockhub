@@ -13,6 +13,7 @@ use App\Domains\Docker\Models\ResourcePlan;
 use App\Domains\Ingress\Models\Domain;
 use App\Domains\Nodes\Models\Node;
 use App\Domains\Nodes\Services\HubClient;
+use App\Domains\Nodes\Services\InternalCertificateAuthority;
 use App\Domains\Projects\Models\Application;
 use App\Domains\Projects\Models\EnvVariable;
 use App\Domains\Security\Services\SsrfGuard;
@@ -717,10 +718,18 @@ final class ExecuteDeploymentJob implements ShouldQueue
             $secrets[] = $password;
         }
 
+        // Managed Zot served over HTTPS: send the internal CA so the agent can trust it
+        // (installed under /etc/docker/certs.d/<host:port>/ca.crt; no daemon restart needed).
+        $caCertPem = '';
+        if ($registry->is_managed_zot && str_starts_with(strtolower(trim((string) $registry->registry_url)), 'https://')) {
+            $caCertPem = (string) app(InternalCertificateAuthority::class)->caCertPem();
+        }
+
         return [
             'registry_url' => $registry->registry_url,
             'username' => (string) ($registry->username ?? ''),
             'password' => $password,
+            'ca_cert_pem' => $caCertPem,
         ];
     }
 

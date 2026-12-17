@@ -1463,7 +1463,7 @@ let registries: RegistryItem[] = [
   {
     id: 'reg-zot',
     name: 'Managed Zot Registry (Private Mesh)',
-    url: 'http://100.64.0.9:5000',
+    url: 'https://100.64.0.9:5000',
     username: 'dockhub-internal',
     isManagedZot: true,
     nodeName: 'home-builder',

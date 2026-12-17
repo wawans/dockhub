@@ -20,6 +20,11 @@ type DeployRegistrySpec struct {
 	HtpasswdHash string
 	Architecture string
 	ConfigDir    string
+	// Optional TLS material issued by the Dockhub internal CA. When both cert and key are set
+	// the registry is served over HTTPS and its URL uses the https:// scheme.
+	TLSCertPEM string
+	TLSKeyPEM  string
+	CACertPEM  string
 }
 
 // DeployRegistryResult reports the deployed container, volume, and private endpoint.
@@ -66,6 +71,9 @@ func DeployManagedRegistry(ctx context.Context, spec DeployRegistrySpec, onLog f
 			HtpasswdHash: spec.HtpasswdHash,
 			Architecture: spec.Architecture,
 			ConfigDir:    spec.ConfigDir,
+			TLSCertPEM:   spec.TLSCertPEM,
+			TLSKeyPEM:    spec.TLSKeyPEM,
+			CACertPEM:    spec.CACertPEM,
 		}, onLog)
 		if err != nil {
 			return nil, err

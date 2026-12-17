@@ -25,23 +25,25 @@ import (
 
 // DeployImageSpec defines a single-container image rollout executed by dockhub-agent.
 type DeployImageSpec struct {
-	CommandID       string
-	DeploymentID    string
-	ApplicationID   string
-	EnvironmentID   string
-	ProjectSlug     string
-	AppName         string
-	AppSlug         string
-	ResourcePrefix  string
-	ImageRef        string
-	SkipPull        bool
-	RegistryAuth    *agentv1.RegistryAuth
-	ExposedPort     int
-	BindIP          string
-	HealthCheckPath string
-	EnvLines        []string
-	SecretValues    []string
-	Limits          *agentv1.ResourceLimits
+	CommandID      string
+	DeploymentID   string
+	ApplicationID  string
+	EnvironmentID  string
+	ProjectSlug    string
+	AppName        string
+	AppSlug        string
+	ResourcePrefix string
+	ImageRef       string
+	SkipPull       bool
+	RegistryAuth   *agentv1.RegistryAuth
+	// RegistryCACertPEM is the Dockhub internal CA for managed HTTPS registries (optional).
+	RegistryCACertPEM string
+	ExposedPort       int
+	BindIP            string
+	HealthCheckPath   string
+	EnvLines          []string
+	SecretValues      []string
+	Limits            *agentv1.ResourceLimits
 }
 
 // DeployComposeSpec defines a Compose stack rollout executed by dockhub-agent.
@@ -309,15 +311,23 @@ func BuildDeployRunArgs(spec DeployImageSpec, containerName, envFilePath string)
 
 // PrepareEphemeralDockerAuth logs into a private/custom OCI registry inside an isolated
 // temporary DOCKER_CONFIG directory so credentials never persist on worker disks.
+// When registryCAPEM is set (Dockhub-managed registries served over HTTPS with the internal CA),
+// the CA is installed under DockerCertsDir first so the daemon trusts the registry certificate.
 func PrepareEphemeralDockerAuth(
 	ctx context.Context,
 	dockerBinary string,
 	auth *agentv1.RegistryAuth,
+	registryCAPEM string,
 	scrubber *redactor.Redactor,
 ) (extraEnv []string, cleanup func(), err error) {
 	cleanup = func() {}
 	if auth == nil || strings.TrimSpace(auth.GetRegistryUrl()) == "" || strings.TrimSpace(auth.GetUsername()) == "" {
 		return nil, cleanup, nil
+	}
+	if strings.TrimSpace(registryCAPEM) != "" {
+		if _, caErr := EnsureRegistryCA(auth.GetRegistryUrl(), registryCAPEM); caErr != nil {
+			return nil, cleanup, fmt.Errorf("trust registry CA: %w", caErr)
+		}
 	}
 	if strings.TrimSpace(dockerBinary) == "" {
 		dockerBinary = "docker"
@@ -351,7 +361,7 @@ func PrepareEphemeralDockerAuth(
 			msg = scrubber.Scrub(msg)
 		}
 		cleanup()
-		return nil, func() {}, fmt.Errorf("docker login %s failed: %w: %s", regHost, loginErr, msg)
+		return nil, func() {}, fmt.Errorf("docker login %s failed: %w: %s%s", regHost, loginErr, msg, registryLoginHint(msg))
 	}
 
 	return []string{dockerConfigEnv}, cleanup, nil
@@ -382,7 +392,7 @@ func (r *Runtime) DeployImageContainer(
 	if spec.SkipPull {
 		emit(fmt.Sprintf("[rollout] Using locally built image %s", imageRef))
 	} else {
-		authEnv, authCleanup, authErr := PrepareEphemeralDockerAuth(ctx, r.DockerBinary, spec.RegistryAuth, scrubber)
+		authEnv, authCleanup, authErr := PrepareEphemeralDockerAuth(ctx, r.DockerBinary, spec.RegistryAuth, spec.RegistryCACertPEM, scrubber)
 		if authErr != nil {
 			return nil, authErr
 		}
