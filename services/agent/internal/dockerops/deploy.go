@@ -37,13 +37,16 @@ type DeployImageSpec struct {
 	SkipPull       bool
 	RegistryAuth   *agentv1.RegistryAuth
 	// RegistryCACertPEM is the Dockhub internal CA for managed HTTPS registries (optional).
-	RegistryCACertPEM string
-	ExposedPort       int
-	BindIP            string
-	HealthCheckPath   string
-	EnvLines          []string
-	SecretValues      []string
-	Limits            *agentv1.ResourceLimits
+	RegistryCACertPEM     string
+	ExposedPort           int
+	BindIP                string
+	HealthCheckPath       string
+	HealthCheckTimeoutSec int
+	ReadinessTimeoutSec   int
+	StartCommand          string
+	EnvLines              []string
+	SecretValues          []string
+	Limits                *agentv1.ResourceLimits
 }
 
 // DeployComposeSpec defines a Compose stack rollout executed by dockhub-agent.
@@ -68,6 +71,8 @@ type DeployComposeSpec struct {
 	ExposedPort             int
 	BindIP                  string
 	HealthCheckPath         string
+	HealthCheckTimeoutSec   int
+	ReadinessTimeoutSec     int
 	RemoveVolumes           bool
 	NamespaceContainerNames bool
 	EnvLines                []string
@@ -306,6 +311,11 @@ func BuildDeployRunArgs(spec DeployImageSpec, containerName, envFilePath string)
 	}
 
 	args = append(args, imageRef)
+	if startCmd := strings.TrimSpace(spec.StartCommand); startCmd != "" {
+		// Execute the user's custom start command via shell inside the container (overriding image CMD).
+		// Host-side docker CLI invocation remains a strict exec.CommandContext argument slice.
+		args = append(args, "sh", "-c", startCmd)
+	}
 	return args, nil
 }
 
@@ -451,6 +461,9 @@ func (r *Runtime) DeployImageContainer(
 		return nil, err
 	}
 
+	if startCmd := strings.TrimSpace(spec.StartCommand); startCmd != "" {
+		emit(fmt.Sprintf("[rollout] Overriding container start command: %s", startCmd))
+	}
 	emit(fmt.Sprintf("[rollout] Starting container %s (port %d -> %s:auto)...", containerName, spec.ExposedPort, spec.BindIP))
 	stdout, stderr, err := r.Executor.Run(ctx, r.DockerBinary, runArgs)
 	if err != nil {
@@ -468,11 +481,19 @@ func (r *Runtime) DeployImageContainer(
 	inspected.ImageDigest = digest
 	inspected.ContainerNames = []string{inspected.ContainerName}
 
-	if readyErr := r.waitContainerReady(ctx, cid, spec.BindIP, inspected.BoundPort, spec.HealthCheckPath, emit); readyErr != nil {
-		// Candidate failed readiness: remove candidate only, preserving existing live container(s)!
-		_, _, _ = r.Executor.Run(ctx, r.DockerBinary, []string{"rm", "-f", cid})
+	readinessOpts := ReadinessOptions{
+		Timeout:      readinessTimeoutDuration(spec.ReadinessTimeoutSec),
+		ProbeTimeout: probeTimeoutDuration(spec.HealthCheckTimeoutSec),
+	}
+	if readyErr := r.waitContainerReady(ctx, cid, spec.BindIP, inspected.BoundPort, spec.HealthCheckPath, readinessOpts, emit); readyErr != nil {
+		// Candidate failed readiness: remove failed container, preserving any existing live container(s).
+		rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		_, _, _ = r.Executor.Run(rmCtx, r.DockerBinary, []string{"rm", "-f", cid})
+		rmCancel()
 		if len(prevIDs) > 0 {
 			emit("[rollout] Candidate failed readiness check; removed candidate while keeping previous release online.")
+		} else {
+			emit("[rollout] Container failed readiness check; removed failed container.")
 		}
 		return nil, readyErr
 	}
@@ -1259,11 +1280,23 @@ func (r *Runtime) DeployComposeStack(
 	}
 
 	if action == "up" && result.ContainerID != "" {
-		if readyErr := r.waitContainerReady(ctx, result.ContainerID, spec.BindIP, result.BoundPort, spec.HealthCheckPath, emit); readyErr != nil {
+		probeHost := spec.BindIP
+		if result.LoopbackOnly {
+			probeHost = "127.0.0.1"
+		}
+		readinessOpts := ReadinessOptions{
+			Timeout:      readinessTimeoutDuration(spec.ReadinessTimeoutSec),
+			ProbeTimeout: probeTimeoutDuration(spec.HealthCheckTimeoutSec),
+		}
+		if readyErr := r.waitContainerReady(ctx, result.ContainerID, probeHost, result.BoundPort, spec.HealthCheckPath, readinessOpts, emit); readyErr != nil {
 			if useBlueGreen {
+				rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 				downArgs := append(append([]string{}, baseArgs...), "down", "--remove-orphans")
-				_, _, _ = r.Executor.Run(ctx, r.DockerBinary, downArgs)
+				_, _, _ = r.Executor.Run(rmCtx, r.DockerBinary, downArgs)
+				rmCancel()
 				emit("[rollout] Candidate Compose stack failed readiness check; removed candidate while keeping previous release online.")
+			} else {
+				emit("[rollout] Compose stack failed readiness check.")
 			}
 			return nil, readyErr
 		}
@@ -1439,15 +1472,70 @@ func pickPrimaryWebService(services []composeServiceMeta, appSlug string) string
 	return eligible[0].Name
 }
 
+const (
+	// DefaultReadinessTimeout is the default rollout readiness deadline when not configured.
+	DefaultReadinessTimeout = 60 * time.Second
+	// DefaultProbeTimeout is the default per-attempt HTTP/TCP probe timeout.
+	DefaultProbeTimeout = 3 * time.Second
+	// DefaultReadinessPollInterval is the delay between readiness probe attempts.
+	DefaultReadinessPollInterval = 1 * time.Second
+)
+
+// ReadinessOptions configures container readiness enforcement during rollout.
+type ReadinessOptions struct {
+	Timeout      time.Duration
+	ProbeTimeout time.Duration
+	PollInterval time.Duration
+}
+
+func readinessTimeoutDuration(sec int) time.Duration {
+	if sec <= 0 {
+		return DefaultReadinessTimeout
+	}
+	if sec > 300 {
+		sec = 300
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func probeTimeoutDuration(sec int) time.Duration {
+	if sec <= 0 {
+		return DefaultProbeTimeout
+	}
+	if sec > 15 {
+		sec = 15
+	}
+	return time.Duration(sec) * time.Second
+}
+
 func (r *Runtime) waitContainerReady(
 	ctx context.Context,
 	cid string,
 	bindIP string,
 	boundPort int,
 	healthPath string,
+	opts ReadinessOptions,
 	emit func(line string),
 ) error {
-	deadline := time.Now().Add(12 * time.Second)
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultReadinessTimeout
+	}
+	if timeout > 300*time.Second {
+		timeout = 300 * time.Second
+	}
+	probeTimeout := opts.ProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = DefaultProbeTimeout
+	}
+	if probeTimeout > 15*time.Second {
+		probeTimeout = 15 * time.Second
+	}
+	pollInterval := opts.PollInterval
+	if pollInterval <= 0 {
+		pollInterval = DefaultReadinessPollInterval
+	}
+
 	host := strings.TrimSpace(bindIP)
 	if host == "" {
 		host = "127.0.0.1"
@@ -1457,55 +1545,135 @@ func (r *Runtime) waitContainerReady(
 		cleanPath = "/" + cleanPath
 	}
 
-	var lastStatus string
-	for attempt := 0; attempt < 24; attempt++ {
+	addr := ""
+	if boundPort > 0 {
+		addr = net.JoinHostPort(host, strconv.Itoa(boundPort))
+		if emit != nil {
+			if cleanPath != "" {
+				emit(fmt.Sprintf("[rollout] Waiting for HTTP readiness on http://%s%s (timeout %s)...", addr, cleanPath, timeout.Round(time.Second)))
+			} else {
+				emit(fmt.Sprintf("[rollout] Waiting for TCP readiness on %s (timeout %s)...", addr, timeout.Round(time.Second)))
+			}
+		}
+	}
+
+	httpClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	dialer := &net.Dialer{}
+
+	startedAt := time.Now()
+	deadline := startedAt.Add(timeout)
+	var (
+		lastStatus   string
+		lastName     = cid
+		lastProbeErr string
+	)
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
 		insp := r.inspectDeployedContainer(ctx, cid, boundPort)
+		if insp.ContainerName != "" {
+			lastName = insp.ContainerName
+		}
 		lastStatus = insp.State
 		if insp.State == "exited" || insp.State == "dead" {
-			return fmt.Errorf("container %s exited immediately during rollout (state=%s)", insp.ContainerName, insp.State)
+			errMsg := fmt.Sprintf("container %s exited during rollout (state=%s)", lastName, insp.State)
+			if emit != nil {
+				emit("[rollout] Readiness check failed: " + errMsg)
+			}
+			return errors.New(errMsg)
 		}
+
 		if insp.State == "running" {
 			if boundPort <= 0 {
 				return nil
 			}
-			addr := net.JoinHostPort(host, strconv.Itoa(boundPort))
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			attemptTimeout := probeTimeout
+			if remaining < attemptTimeout {
+				attemptTimeout = remaining
+			}
+			probeCtx, probeCancel := context.WithTimeout(ctx, attemptTimeout)
+
 			if cleanPath != "" {
-				client := &http.Client{Timeout: 2 * time.Second}
-				req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+cleanPath, nil)
-				if reqErr == nil {
-					resp, httpErr := client.Do(req)
+				req, reqErr := http.NewRequestWithContext(probeCtx, http.MethodGet, "http://"+addr+cleanPath, nil)
+				if reqErr != nil {
+					probeCancel()
+					lastProbeErr = fmt.Sprintf("build HTTP health check request: %v", reqErr)
+				} else {
+					resp, httpErr := httpClient.Do(req)
+					probeCancel()
 					if httpErr == nil {
+						_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 						_ = resp.Body.Close()
-						if resp.StatusCode < 500 {
+						if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+							if emit != nil {
+								emit(fmt.Sprintf("[rollout] Health check passed (GET %s -> HTTP %d).", cleanPath, resp.StatusCode))
+							}
 							return nil
 						}
+						lastProbeErr = fmt.Sprintf("GET http://%s%s returned HTTP %d", addr, cleanPath, resp.StatusCode)
+					} else {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						lastProbeErr = fmt.Sprintf("GET http://%s%s failed: %v", addr, cleanPath, httpErr)
 					}
 				}
 			} else {
-				conn, dialErr := net.DialTimeout("tcp", addr, 1*time.Second)
+				conn, dialErr := dialer.DialContext(probeCtx, "tcp", addr)
+				probeCancel()
 				if dialErr == nil {
 					_ = conn.Close()
+					if emit != nil {
+						emit(fmt.Sprintf("[rollout] Port readiness check passed (TCP %s).", addr))
+					}
 					return nil
 				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				lastProbeErr = fmt.Sprintf("TCP connect to %s failed: %v", addr, dialErr)
 			}
 		}
-		if time.Now().After(deadline) {
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			break
 		}
+		wait := pollInterval
+		if remaining < wait {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 
-	if lastStatus == "running" {
-		if emit != nil && boundPort > 0 {
-			emit(fmt.Sprintf("[rollout] Container is running (port %d still warming up; continuing rollout).", boundPort))
-		}
-		return nil
+	elapsed := time.Since(startedAt).Round(time.Millisecond)
+	var errMsg string
+	if boundPort > 0 && lastProbeErr != "" {
+		errMsg = fmt.Sprintf("readiness check failed for %s after %s (state=%s): %s", lastName, elapsed, lastStatus, lastProbeErr)
+	} else {
+		errMsg = fmt.Sprintf("container %s did not become ready within %s (last state=%s)", lastName, elapsed, lastStatus)
 	}
-	return fmt.Errorf("container did not reach running state before timeout (last state=%s)", lastStatus)
+	if emit != nil {
+		emit("[rollout] Readiness check failed: " + errMsg)
+	}
+	return errors.New(errMsg)
 }
 
 func (r *Runtime) inspectDeployedContainer(ctx context.Context, cid string, preferredPort int) *DeployResult {

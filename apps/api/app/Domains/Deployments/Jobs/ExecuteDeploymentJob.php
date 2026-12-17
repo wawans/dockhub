@@ -122,6 +122,9 @@ final class ExecuteDeploymentJob implements ShouldQueue
                         'exposed_port' => (int) ($application->exposed_port ?? ($application->source_type === 'git' ? 8080 : 80)),
                         'bind_ip' => $targetNode->private_ip,
                         'health_check_path' => $this->resolveHealthCheckPath($application),
+                        'health_check_timeout_sec' => $this->resolveHealthCheckTimeoutSec($application),
+                        'readiness_timeout_sec' => $this->resolveReadinessTimeoutSec($application),
+                        'start_command' => $this->resolveStartCommand($application),
                         'env_lines' => $application->source_type === 'git'
                             ? $this->withInjectedPortEnv($envLines, (int) ($application->exposed_port ?? 8080))
                             : $envLines,
@@ -151,6 +154,8 @@ final class ExecuteDeploymentJob implements ShouldQueue
                         'exposed_port' => (int) ($application->exposed_port ?? 8080),
                         'bind_ip' => $targetNode->private_ip,
                         'health_check_path' => $this->resolveHealthCheckPath($application),
+                        'health_check_timeout_sec' => $this->resolveHealthCheckTimeoutSec($application),
+                        'readiness_timeout_sec' => $this->resolveReadinessTimeoutSec($application),
                         'remove_volumes' => false,
                         'namespace_container_names' => $this->shouldNamespaceContainerNames($application),
                         'env_lines' => $envLines,
@@ -178,6 +183,9 @@ final class ExecuteDeploymentJob implements ShouldQueue
                         'exposed_port' => (int) ($application->exposed_port ?? 80),
                         'bind_ip' => $targetNode->private_ip,
                         'health_check_path' => $this->resolveHealthCheckPath($application),
+                        'health_check_timeout_sec' => $this->resolveHealthCheckTimeoutSec($application),
+                        'readiness_timeout_sec' => $this->resolveReadinessTimeoutSec($application),
+                        'start_command' => $this->resolveStartCommand($application),
                         'env_lines' => $envLines,
                         'secrets' => $secrets,
                         'cpu_millicores' => (int) ($plan !== null ? ($plan->cpu_millicores ?? 0) : 0),
@@ -443,6 +451,8 @@ final class ExecuteDeploymentJob implements ShouldQueue
                     'exposed_port' => (int) ($application->exposed_port ?? 8080),
                     'bind_ip' => $targetNode->private_ip,
                     'health_check_path' => $this->resolveHealthCheckPath($application),
+                    'health_check_timeout_sec' => $this->resolveHealthCheckTimeoutSec($application),
+                    'readiness_timeout_sec' => $this->resolveReadinessTimeoutSec($application),
                     'remove_volumes' => false,
                     'namespace_container_names' => $this->shouldNamespaceContainerNames($application),
                     'env_lines' => $envLines,
@@ -563,6 +573,9 @@ final class ExecuteDeploymentJob implements ShouldQueue
                 'exposed_port' => (int) ($application->exposed_port ?? 8080),
                 'bind_ip' => $targetNode->private_ip,
                 'health_check_path' => $this->resolveHealthCheckPath($application),
+                'health_check_timeout_sec' => $this->resolveHealthCheckTimeoutSec($application),
+                'readiness_timeout_sec' => $this->resolveReadinessTimeoutSec($application),
+                'start_command' => $this->resolveStartCommand($application),
                 'env_lines' => $this->withInjectedPortEnv($envLines, (int) ($application->exposed_port ?? 8080)),
                 'secrets' => $secrets,
                 'cpu_millicores' => (int) ($plan !== null ? ($plan->cpu_millicores ?? 0) : 0),
@@ -842,18 +855,57 @@ final class ExecuteDeploymentJob implements ShouldQueue
             return 'Host port is already allocated on this server. Stop the conflicting container or switch static ports: to expose: for automatic private-IP port binding.';
         }
 
+        if (str_contains($lower, 'readiness check failed')) {
+            return 'The new container did not become ready in time. Verify Application Port, Custom Start Command, and Health Check Path in Application settings, and check container logs.';
+        }
+
         return null;
     }
 
     private function resolveHealthCheckPath(Application $application): string
     {
         $adv = $application->advanced_config;
-        $raw = trim((string) ($adv['healthCheckPath'] ?? $adv['health_check_path'] ?? ''));
-        if ($raw === '' || $raw === '/') {
+        if (array_key_exists('healthCheckPath', $adv)) {
+            $raw = trim((string) ($adv['healthCheckPath'] ?? ''));
+        } elseif (array_key_exists('health_check_path', $adv)) {
+            $raw = trim((string) ($adv['health_check_path'] ?? ''));
+        } else {
+            $raw = $application->build_type === 'laravel_preset' ? '/up' : '';
+        }
+
+        if ($raw === '') {
             return '';
         }
 
         return str_starts_with($raw, '/') ? $raw : '/'.$raw;
+    }
+
+    private function resolveStartCommand(Application $application): string
+    {
+        $adv = $application->advanced_config;
+        $raw = $adv['customStartCommand'] ?? $adv['custom_start_command'] ?? '';
+        if (! is_string($raw)) {
+            return '';
+        }
+
+        return trim($raw);
+    }
+
+    private function resolveHealthCheckTimeoutSec(Application $application): int
+    {
+        $adv = $application->advanced_config;
+        $raw = (int) ($adv['healthCheckTimeoutSec'] ?? $adv['health_check_timeout_sec'] ?? 3);
+
+        return max(1, min(15, $raw));
+    }
+
+    private function resolveReadinessTimeoutSec(Application $application): int
+    {
+        $adv = $application->advanced_config;
+        $interval = max(1, (int) ($adv['healthCheckIntervalSec'] ?? $adv['health_check_interval_sec'] ?? 10));
+        $retries = max(1, (int) ($adv['healthCheckRetries'] ?? $adv['health_check_retries'] ?? 3));
+
+        return max(60, min(180, $interval * $retries));
     }
 
     /**

@@ -518,6 +518,14 @@ final class ProjectController extends Controller
             'max_retained_releases' => ['sometimes', 'integer', 'min:1', 'max:10'],
             'advanced' => ['sometimes', 'array'],
             'advanced.namespaceContainerNames' => ['sometimes', 'boolean'],
+            'advanced.healthCheckPath' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'advanced.healthCheckIntervalSec' => ['sometimes', 'integer', 'min:1', 'max:300'],
+            'advanced.healthCheckTimeoutSec' => ['sometimes', 'integer', 'min:1', 'max:300'],
+            'advanced.healthCheckRetries' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'advanced.customStartCommand' => ['sometimes', 'nullable', 'string', 'max:1000'],
+            'advanced.customBuildCommand' => ['sometimes', 'nullable', 'string', 'max:1000'],
+            'advanced.customDeployCommand' => ['sometimes', 'nullable', 'string', 'max:1000'],
+            'advanced.customPostDeployCommand' => ['sometimes', 'nullable', 'string', 'max:1000'],
             'processes' => ['sometimes', 'array'],
             'processes.*.id' => ['required_with:processes', 'uuid'],
             'processes.*.replicas' => ['sometimes', 'integer', 'min:0', 'max:20'],
@@ -612,7 +620,19 @@ final class ProjectController extends Controller
                 $updates['max_retained_releases'] = (int) $validated['max_retained_releases'];
             }
             if (isset($validated['advanced']) && is_array($validated['advanced'])) {
-                $updates['advanced_config'] = array_merge($application->advanced_config, $validated['advanced']);
+                $incomingAdv = $validated['advanced'];
+                foreach ([
+                    'healthCheckPath',
+                    'customStartCommand',
+                    'customBuildCommand',
+                    'customDeployCommand',
+                    'customPostDeployCommand',
+                ] as $strKey) {
+                    if (array_key_exists($strKey, $incomingAdv)) {
+                        $incomingAdv[$strKey] = is_string($incomingAdv[$strKey]) ? trim($incomingAdv[$strKey]) : '';
+                    }
+                }
+                $updates['advanced_config'] = array_merge($application->advanced_config, $incomingAdv);
             }
             if (isset($validated['build_node_name']) && (string) $validated['build_node_name'] !== '') {
                 $buildNode = Node::query()->where('name', (string) $validated['build_node_name'])->first();
@@ -1061,6 +1081,28 @@ final class ProjectController extends Controller
             ? $buildCfg['compose_file_path']
             : 'docker-compose.yml';
 
+        $defaultHealthCheckPath = $app->build_type === 'laravel_preset' ? '/up' : '';
+        $advanced = array_merge([
+            'pushToDeploy' => true,
+            'namespaceContainerNames' => false,
+            'deployHookUrl' => app(InstanceSettingsResolver::class)->panelUrl()."/api/v1/webhooks/git/{$app->id}",
+            'healthCheckPath' => $defaultHealthCheckPath,
+            'healthCheckIntervalSec' => 10,
+            'healthCheckTimeoutSec' => 3,
+            'healthCheckRetries' => 3,
+            'customBuildCommand' => '',
+            'customDeployCommand' => '',
+            'customStartCommand' => '',
+            'customPostDeployCommand' => '',
+            'postDeployWebhooks' => [],
+        ], $app->advanced_config);
+        $advanced['healthCheckPath'] = is_string($advanced['healthCheckPath'] ?? null)
+            ? trim($advanced['healthCheckPath'])
+            : '';
+        $advanced['customStartCommand'] = is_string($advanced['customStartCommand'] ?? null)
+            ? trim($advanced['customStartCommand'])
+            : '';
+
         return [
             'id' => $app->id,
             'project_slug' => $projectSlug,
@@ -1091,20 +1133,7 @@ final class ProjectController extends Controller
             'available_at_build_time' => $app->available_at_build_time,
             'injected_env_text' => "DOCKHUB_PROJECT={$projectSlug}\nDOCKHUB_ENV=".($env !== null ? $env->name : 'production')
                 .(($app->source_type === 'git' && $app->build_type !== 'compose') ? "\nPORT=".($app->exposed_port ?? 8080) : ''),
-            'advanced' => array_merge([
-                'pushToDeploy' => true,
-                'namespaceContainerNames' => false,
-                'deployHookUrl' => app(InstanceSettingsResolver::class)->panelUrl()."/api/v1/webhooks/git/{$app->id}",
-                'healthCheckPath' => '/up',
-                'healthCheckIntervalSec' => 10,
-                'healthCheckTimeoutSec' => 3,
-                'healthCheckRetries' => 3,
-                'customBuildCommand' => '',
-                'customDeployCommand' => '',
-                'customStartCommand' => '',
-                'customPostDeployCommand' => '',
-                'postDeployWebhooks' => [],
-            ], $app->advanced_config),
+            'advanced' => $advanced,
             'max_retained_releases' => $app->max_retained_releases,
             'status' => $app->status,
             'bound_endpoint' => $boundEndpoint,

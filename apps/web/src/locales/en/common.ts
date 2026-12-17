@@ -136,4 +136,20 @@ export const en = {
       timezoneEmpty: 'No matching timezone found.',
     },
   },
+  apps: {
+    healthCheck: {
+      title: 'Health Check',
+      description:
+        'Verify new containers are ready before switching live traffic. Set an HTTP path (2xx/3xx required) or leave blank to check that the application port accepts connections.',
+      pathLabel: 'Health Check Path',
+      pathPlaceholder: 'Leave blank for port check (e.g. /health)',
+      pathHint:
+        'Leave blank to verify the application port accepts connections, or enter an HTTP path (e.g. /health or /up).',
+      intervalLabel: 'Interval (sec)',
+      timeoutLabel: 'Timeout (sec)',
+      retriesLabel: 'Retries',
+      pathMeta: 'HTTP check: {{path}}',
+      tcpPortMeta: 'Port connection check (TCP)',
+    },
+  },
 } as const;

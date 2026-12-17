@@ -18,6 +18,7 @@ import { Switch } from '@/components/ui/switch';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Activity, Bell, HeartPulse, History } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Area,
   AreaChart,
@@ -63,6 +64,7 @@ function formatEventTime(raw: string): string {
 }
 
 export function AppMonitoringTab({ app, subTab }: AppMonitoringTabProps) {
+  const { t } = useTranslation();
   const toast = useToast();
   const [range, setRange] = useState<'1h' | '24h' | '7d'>('1h');
   const [mutedIds, setMutedIds] = useState<string[]>([]);
@@ -260,7 +262,10 @@ export function AppMonitoringTab({ app, subTab }: AppMonitoringTabProps) {
   }
 
   if (subTab === 'health') {
-    const checkPath = app.advanced.healthCheckPath || '/up';
+    const checkPath = app.advanced.healthCheckPath.trim();
+    const healthCheckMeta = checkPath
+      ? t('apps.healthCheck.pathMeta', { path: checkPath })
+      : t('apps.healthCheck.tcpPortMeta');
 
     return (
       <div className="flex flex-col gap-4">
@@ -279,7 +284,7 @@ export function AppMonitoringTab({ app, subTab }: AppMonitoringTabProps) {
           <MetricCard
             label="Healthy Containers"
             value={`${runningContainers.length} / ${appContainers.length}`}
-            meta={`Health path: ${checkPath}`}
+            meta={healthCheckMeta}
             percent={
               appContainers.length > 0
                 ? Math.round((runningContainers.length / appContainers.length) * 100)

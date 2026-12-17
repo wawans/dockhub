@@ -48,11 +48,11 @@ func TestBuildKitSecretPassingAndRedaction(t *testing.T) {
 	eng := builder.NewEngine(1, spy)
 
 	out, err := eng.Build(context.Background(), &agentv1.BuildImageRequest{
-		CommandId:       "build-01",
-		OutputImageTag:  "zot.internal/dockhub/app:abc1234",
-		TargetPlatform:  "linux/amd64",
-		PushToRegistry:  true,
-		BuildSecrets:    map[string]string{"AUTH_TOKEN": "ghp_super_secret_build_key"},
+		CommandId:      "build-01",
+		OutputImageTag: "zot.internal/dockhub/app:abc1234",
+		TargetPlatform: "linux/amd64",
+		PushToRegistry: true,
+		BuildSecrets:   map[string]string{"AUTH_TOKEN": "ghp_super_secret_build_key"},
 	}, t.TempDir())
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
