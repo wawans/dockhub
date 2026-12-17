@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { toAppPort } from '@/lib/ports';
 import { useTheme } from '@/lib/theme';
 import Editor from '@monaco-editor/react';
 import { ChevronDown, Container, GitBranch, Layers, Lock, Rocket } from 'lucide-react';
@@ -80,7 +81,7 @@ export function AppSourceTab({
 
   // Prebuilt image fields
   const [imageRegistryId, setImageRegistryId] = useState(app.registryId ?? 'public');
-  const [imagePort, setImagePort] = useState(String(app.exposedPort ?? 8080));
+  const [appPort, setAppPort] = useState(String(app.exposedPort ?? 8080));
 
   useEffect(() => {
     setRepo(app.repo);
@@ -95,7 +96,7 @@ export function AppSourceTab({
     setComposeFilePath(app.composeFilePath ?? 'docker-compose.yml');
     setComposeYaml(app.composeYaml ?? '');
     setImageRegistryId(app.registryId ?? 'public');
-    setImagePort(String(app.exposedPort ?? 8080));
+    setAppPort(String(app.exposedPort ?? 8080));
   }, [app]);
 
   const handleSave = (deployAfter: boolean) => {
@@ -106,7 +107,7 @@ export function AppSourceTab({
           ? {
               repo: repo.trim(),
               registryId: imageRegistryId === 'public' ? undefined : imageRegistryId,
-              exposedPort: Math.max(1, Number(imagePort) || 8080),
+              exposedPort: toAppPort(appPort),
             }
           : {
               repo: repo.trim(),
@@ -128,6 +129,7 @@ export function AppSourceTab({
                 buildType === 'compose'
                   ? composeFilePath.trim() || 'docker-compose.yml'
                   : undefined,
+              exposedPort: buildType === 'compose' ? undefined : toAppPort(appPort),
             };
 
     updateApp.mutate(
@@ -272,6 +274,26 @@ export function AppSourceTab({
               )}
             </div>
 
+            {buildType !== 'compose' && (
+              <Field>
+                <FieldLabel htmlFor="src-git-port">Application Port</FieldLabel>
+                <Input
+                  id="src-git-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={appPort}
+                  onChange={(e) => setAppPort(e.target.value)}
+                  className="font-mono text-xs sm:w-40"
+                />
+                <FieldDescription>
+                  The port your app listens on inside the container. Traffic is routed here, and
+                  your app also receives it as the <span className="font-mono">PORT</span> variable
+                  unless you set PORT yourself.
+                </FieldDescription>
+              </Field>
+            )}
+
             <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/25 p-3.5">
               <Field orientation="horizontal">
                 <FieldContent>
@@ -395,8 +417,8 @@ export function AppSourceTab({
                   type="number"
                   min={1}
                   max={65535}
-                  value={imagePort}
-                  onChange={(e) => setImagePort(e.target.value)}
+                  value={appPort}
+                  onChange={(e) => setAppPort(e.target.value)}
                   className="font-mono text-xs"
                 />
               </Field>

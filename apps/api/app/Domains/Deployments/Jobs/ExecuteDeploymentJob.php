@@ -118,10 +118,12 @@ final class ExecuteDeploymentJob implements ShouldQueue
                         'image_ref' => $retainedTag,
                         'skip_pull' => $skipPull,
                         'registry_auth' => $registryAuth,
-                        'exposed_port' => (int) ($application->exposed_port ?? 80),
+                        'exposed_port' => (int) ($application->exposed_port ?? ($application->source_type === 'git' ? 8080 : 80)),
                         'bind_ip' => $targetNode->private_ip,
                         'health_check_path' => $this->resolveHealthCheckPath($application),
-                        'env_lines' => $envLines,
+                        'env_lines' => $application->source_type === 'git'
+                            ? $this->withInjectedPortEnv($envLines, (int) ($application->exposed_port ?? 8080))
+                            : $envLines,
                         'secrets' => $secrets,
                         'cpu_millicores' => (int) ($plan !== null ? ($plan->cpu_millicores ?? 0) : 0),
                         'memory_mb' => (int) ($plan !== null ? ($plan->memory_mb ?? 0) : 0),
@@ -560,7 +562,7 @@ final class ExecuteDeploymentJob implements ShouldQueue
                 'exposed_port' => (int) ($application->exposed_port ?? 8080),
                 'bind_ip' => $targetNode->private_ip,
                 'health_check_path' => $this->resolveHealthCheckPath($application),
-                'env_lines' => $envLines,
+                'env_lines' => $this->withInjectedPortEnv($envLines, (int) ($application->exposed_port ?? 8080)),
                 'secrets' => $secrets,
                 'cpu_millicores' => (int) ($plan !== null ? ($plan->cpu_millicores ?? 0) : 0),
                 'memory_mb' => (int) ($plan !== null ? ($plan->memory_mb ?? 0) : 0),
@@ -569,6 +571,29 @@ final class ExecuteDeploymentJob implements ShouldQueue
             timeoutSeconds: 300,
             requireConnected: true,
         );
+    }
+
+    /**
+     * Injects `PORT=<exposed_port>` for Dockhub-built (Git) apps so frameworks that honour $PORT
+     * (Node, Python, Go, Railpack images, `serve`, ...) listen on the port Dockhub publishes and routes.
+     * A user-defined PORT always wins.
+     *
+     * @param  list<string>  $envLines
+     * @return list<string>
+     */
+    private function withInjectedPortEnv(array $envLines, int $port): array
+    {
+        foreach ($envLines as $line) {
+            if (str_starts_with($line, 'PORT=')) {
+                return $envLines;
+            }
+        }
+        if ($port < 1 || $port > 65535) {
+            return $envLines;
+        }
+        $envLines[] = "PORT={$port}";
+
+        return $envLines;
     }
 
     /**
