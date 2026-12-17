@@ -604,7 +604,7 @@ func TestWaitContainerReadyEnforcement(t *testing.T) {
 		openPort := ln.Addr().(*net.TCPAddr).Port
 
 		execStub := &stubDockerExecutor{
-			handler: func(args []string) ([]byte, []byte, error) {
+			handler: func(_ []string) ([]byte, []byte, error) {
 				return inspectJSON("ctr-tcp", "app-tcp", "running", openPort), nil, nil
 			},
 		}
@@ -623,7 +623,7 @@ func TestWaitContainerReadyEnforcement(t *testing.T) {
 
 		closedPort := freeClosedPort(t)
 		execClosed := &stubDockerExecutor{
-			handler: func(args []string) ([]byte, []byte, error) {
+			handler: func(_ []string) ([]byte, []byte, error) {
 				return inspectJSON("ctr-closed", "app-closed", "running", closedPort), nil, nil
 			},
 		}
@@ -647,7 +647,7 @@ func TestWaitContainerReadyEnforcement(t *testing.T) {
 
 	t.Run("worker container without bound port succeeds when running", func(t *testing.T) {
 		execStub := &stubDockerExecutor{
-			handler: func(args []string) ([]byte, []byte, error) {
+			handler: func(_ []string) ([]byte, []byte, error) {
 				return inspectJSON("ctr-worker", "queue-worker", "running", 0), nil, nil
 			},
 		}
@@ -667,7 +667,7 @@ func TestWaitContainerReadyEnforcement(t *testing.T) {
 
 	t.Run("exited container fails immediately", func(t *testing.T) {
 		execStub := &stubDockerExecutor{
-			handler: func(args []string) ([]byte, []byte, error) {
+			handler: func(_ []string) ([]byte, []byte, error) {
 				return inspectJSON("ctr-dead", "crash-app", "exited", 0), nil, nil
 			},
 		}
@@ -689,7 +689,7 @@ func TestWaitContainerReadyEnforcement(t *testing.T) {
 	t.Run("respects context cancellation", func(t *testing.T) {
 		closedPort := freeClosedPort(t)
 		execStub := &stubDockerExecutor{
-			handler: func(args []string) ([]byte, []byte, error) {
+			handler: func(_ []string) ([]byte, []byte, error) {
 				return inspectJSON("ctr-cancel", "cancel-app", "running", closedPort), nil, nil
 			},
 		}
