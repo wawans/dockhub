@@ -476,9 +476,11 @@ it('persists build_config paths and executes git compose and git buildkit deploy
         'branch' => 'main',
         'build_type' => 'dockerfile',
         'dockerfile_path' => 'docker/Dockerfile',
+        'exposed_port' => 3000,
     ])
         ->assertCreated()
-        ->assertJsonPath('dockerfile_path', 'docker/Dockerfile');
+        ->assertJsonPath('dockerfile_path', 'docker/Dockerfile')
+        ->assertJsonPath('exposed_port', 3000);
 
     $depDfId = (string) $this->withToken($pat)
         ->postJson('/api/v1/applications/'.$dfAppRes->json('id').'/deploy')
@@ -506,6 +508,33 @@ it('persists build_config paths and executes git compose and git buildkit deploy
     expect($dispatched[1]['url'])->toContain($runtimeNode->id);
     expect($dispatched[1]['payload']['skip_pull'])->toBeFalse();
     expect($dispatched[1]['payload']['registry_auth']['username'])->toBe('zot-bot');
+    // M6B-14: the configured application port is published and injected as PORT for Dockhub-built apps.
+    expect($dispatched[1]['payload']['exposed_port'])->toBe(3000);
+    expect($dispatched[1]['payload']['env_lines'])->toContain('PORT=3000');
+
+    // A user-defined PORT always wins over the injected default, and the port can be changed later.
+    $dfAppId = (string) $dfAppRes->json('id');
+    $this->withToken($pat)
+        ->patchJson("/api/v1/applications/{$dfAppId}", [
+            'exposed_port' => 9000,
+            'custom_env_text' => "PORT=9000\nAPP_NAME=web-api",
+        ])
+        ->assertOk()
+        ->assertJsonPath('exposed_port', 9000);
+
+    $depDf2Id = (string) $this->withToken($pat)
+        ->postJson("/api/v1/applications/{$dfAppId}/deploy")
+        ->assertCreated()
+        ->json('id');
+    $dispatched = [];
+    app()->call([new ExecuteDeploymentJob($depDf2Id), 'handle']);
+    expect($dispatched[1]['type'])->toBe('deploy_app');
+    expect($dispatched[1]['payload']['exposed_port'])->toBe(9000);
+    $portLines = array_values(array_filter(
+        $dispatched[1]['payload']['env_lines'],
+        static fn (string $l): bool => str_starts_with($l, 'PORT='),
+    ));
+    expect($portLines)->toBe(['PORT=9000']);
 });
 
 it('preserves verbatim container_name conflict error and appends hint when namespacing is disabled', function (): void {

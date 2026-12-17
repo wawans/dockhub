@@ -42,6 +42,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { toAppPort } from '@/lib/ports';
 import { useTheme } from '@/lib/theme';
 import Editor from '@monaco-editor/react';
 import { useNavigate } from '@tanstack/react-router';
@@ -186,6 +187,7 @@ export function NewApplicationPage({
   const [phpRuntime, setPhpRuntime] = useState<'frankenphp' | 'fpm_nginx'>('frankenphp');
   const [dockerfilePath, setDockerfilePath] = useState('Dockerfile');
   const [composeFilePath, setComposeFilePath] = useState('docker-compose.yml');
+  const [gitPort, setGitPort] = useState('8080');
 
   // Tab 3 — Inline Docker Compose state
   const [composeName, setComposeName] = useState('');
@@ -322,6 +324,7 @@ export function NewApplicationPage({
           buildEngine === 'dockerfile' ? dockerfilePath.trim() || 'Dockerfile' : undefined,
         composeFilePath:
           buildEngine === 'compose' ? composeFilePath.trim() || 'docker-compose.yml' : undefined,
+        exposedPort: buildEngine === 'compose' ? undefined : toAppPort(gitPort),
       },
       {
         onSuccess: (created) => {
@@ -388,7 +391,7 @@ export function NewApplicationPage({
         rootDirectory: '/',
         buildType: 'image',
         registryId: imageRegistryId === 'public' ? undefined : imageRegistryId,
-        exposedPort: Math.max(1, Number(imagePort) || 8080),
+        exposedPort: toAppPort(imagePort),
       },
       {
         onSuccess: (created) => {
@@ -836,6 +839,26 @@ export function NewApplicationPage({
                         placeholder="docker-compose.yml"
                         className="font-mono text-xs"
                       />
+                    </Field>
+                  )}
+
+                  {buildEngine !== 'compose' && (
+                    <Field>
+                      <FieldLabel htmlFor="new-git-port">Application Port</FieldLabel>
+                      <Input
+                        id="new-git-port"
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={gitPort}
+                        onChange={(e) => setGitPort(e.target.value)}
+                        className="font-mono text-xs sm:w-40"
+                      />
+                      <FieldDescription>
+                        The port your app listens on inside the container (for example 3000 for
+                        Node, 8000 for Django). Traffic is routed here, and your app also receives
+                        it as the <span className="font-mono">PORT</span> variable.
+                      </FieldDescription>
                     </Field>
                   )}
 

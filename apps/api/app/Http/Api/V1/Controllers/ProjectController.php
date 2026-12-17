@@ -1089,7 +1089,8 @@ final class ProjectController extends Controller
             'container_names' => $containerNames,
             'custom_env_text' => $customEnvText,
             'available_at_build_time' => $app->available_at_build_time,
-            'injected_env_text' => "DOCKHUB_PROJECT={$projectSlug}\nDOCKHUB_ENV=".($env !== null ? $env->name : 'production'),
+            'injected_env_text' => "DOCKHUB_PROJECT={$projectSlug}\nDOCKHUB_ENV=".($env !== null ? $env->name : 'production')
+                .(($app->source_type === 'git' && $app->build_type !== 'compose') ? "\nPORT=".($app->exposed_port ?? 8080) : ''),
             'advanced' => array_merge([
                 'pushToDeploy' => true,
                 'namespaceContainerNames' => false,
