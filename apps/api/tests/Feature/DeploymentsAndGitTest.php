@@ -769,7 +769,19 @@ it('propagates custom start command, applies framework-aware health check defaul
 
     $dfAppId = (string) $dockerfileApp->json('id');
     $laravelAppId = (string) $laravelApp->json('id');
-    expect((string) $railpackApp->json('id'))->not->toBe('');
+    $railpackAppId = (string) $railpackApp->json('id');
+    expect($railpackAppId)->not->toBe('');
+
+    // Upgrade path: non-Laravel apps that persisted the old inherited "/up" default are
+    // cleared by the data migration (readiness is now enforced), Laravel apps keep "/up".
+    $laravelOriginalConfig = Application::query()->findOrFail($laravelAppId)->advanced_config;
+    Application::query()->whereIn('id', [$railpackAppId, $laravelAppId])
+        ->update(['advanced_config' => json_encode(['healthCheckPath' => '/up', 'healthCheckRetries' => 5])]);
+    (require database_path('migrations/2026_12_17_000002_clear_inherited_laravel_health_path_on_non_laravel_apps.php'))->up();
+    expect(Application::query()->findOrFail($railpackAppId)->advanced_config)
+        ->toMatchArray(['healthCheckPath' => '', 'healthCheckRetries' => 5]);
+    expect(Application::query()->findOrFail($laravelAppId)->advanced_config['healthCheckPath'])->toBe('/up');
+    Application::query()->where('id', $laravelAppId)->update(['advanced_config' => json_encode((object) $laravelOriginalConfig)]);
 
     // Save customStartCommand on Dockerfile app and confirm empty healthCheckPath stays empty.
     $this->withToken($pat)
