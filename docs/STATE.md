@@ -7,7 +7,7 @@
 - **Active Milestone:** **Milestone 6B — MVP Production Hardening & Release Readiness (`M6B-01` – `M6B-11`: 10/11 `[x]`, `M6B-10` `[~]` awaiting user-authorized push & clean-VPS live smoke test)** *(Blueprint: `docs/production-readiness-plan.md`)*
 - **Current Phase:** **All local MVP code, security, runtime, packaging, frontend hardening, M7 future-proof hygiene, AND Milestone 8 Public Website + Documentation (`dockhubmesh.tech`) COMPLETE & VERIFIED.** Ready for user-authorized `git push` on both `dockhub` and `dockhub-website`, GitHub Actions CI run, Cloudflare Pages connection, `v0.0.1` open-source release tag, and clean-VPS smoke test.
 - **Scope Guardrail:** Strictly capped at **Milestone 6 (`v0.0.1` Open Source Release)** + **Milestone 8 (`dockhubmesh.tech` Website & Docs)**. **Milestone 7** remains restricted to lightweight future-proof prep only (`M6B-11` complete).
-- **Active Branch:** `fix/deploy-start-command-health` (stacked: `main` → `fix/deploy-git-build-payload-timeout` → `fix/deploy-git-app-port` → `fix/registry-zot-tls` → `fix/deploy-start-command-health`; never pushed without explicit user instruction)
+- **Active Branch:** `feat/installer-standalone` (stacked: `main` → `fix/deploy-git-build-payload-timeout` → `fix/deploy-git-app-port` → `fix/registry-zot-tls` → `fix/deploy-start-command-health` → `feat/installer-standalone`; never pushed without explicit user instruction)
 - **Repository:** `github.com/wawans/dockhub` (`git@github.com:wawans/dockhub.git`) · Website: `github.com/wawans/dockhub-website` (sibling repo `../dockhub-website`, domain `https://dockhubmesh.tech`)
 - **Repository Status:** Open Source — **Apache-2.0** (`LICENSE`), starting at **`v0.0.1`**
 
@@ -219,7 +219,7 @@
 - **`M6B-14` done on stacked branch `fix/deploy-git-app-port` (not pushed):** Application Port field for Git apps (New Application + Source tab, `apps/web/src/lib/ports.ts`), automatic `PORT=<exposed_port>` injection for Git deploys/rollbacks (user `PORT` wins). Verified: Biome, tsc, Vitest 21/21, Pint, Larastan, Pest 34/34.
 - **`M6B-13` done on stacked branch `fix/registry-zot-tls` (not pushed):** Managed Zot now serves HTTPS with a per-registry cert from the Internal CA (`apps/api/app/Domains/Nodes/Services/InternalCertificateAuthority.php`, `DeployZotRegistryJob`), agents trust it via `/etc/docker/certs.d/<host:port>/ca.crt` (`services/agent/internal/dockerops/registry_trust.go`, `zot.go`), builds/deploys carry `registry_auth.ca_cert_pem`. Real Zot+Docker TLS e2e passed locally. Docs: `docs/security.md` §5, `docs/agent-protocol.md` §3.1.
 - **`M6B-15` done on stacked branch `fix/deploy-start-command-health` (not pushed):** custom start command honored (`start_command` payload → `BuildDeployRunArgs`), rollout readiness enforced with failed-candidate cleanup (`services/agent/internal/dockerops/deploy.go`), Laravel-only `/up` default + migration `2026_12_17_000002` clearing inherited `/up`, rollback blocked for failed/in-progress deployments (`DeploymentController`, `apps/web/src/lib/deployments.ts`). Verified: gofmt/vet/`go test -race`, Pint, Larastan, Pest 40/40, Biome, tsc, Vitest 24/24, vite build.
-- **`M6B-16` in progress on `feat/installer-standalone`** (standalone install + `dockhub server enable-mesh` upgrade path, ADR-006).
+- **`M6B-16` done on stacked branch `feat/installer-standalone` (not pushed):** `install-manager.sh --standalone` (control plane + local agent, no mesh needed), `dockhub server enable-mesh --mesh-ip` non-breaking upgrade to multi-node (`services/agent/internal/updater/{mesh,standalone}.go`, `apps/api/app/Console/Commands/{CreateEnrollmentTokenCommand,EnableMeshCommand}.php`), system-container protection, Control-plane badge, ADR-006 (`docs/adr/006-standalone-single-node-mode.md`). Verified on the full stack: gofmt/vet/`go test -race`, Pest 43/43, Pint, Larastan, Biome, tsc, Vitest 26/26, `bash -n`; real Docker 29 bridge-gateway routing + dual hub port mapping checks passed.
 - **`M6B-10` (External Release & Clean-VPS Smoke Test):** After release, enforced readiness means apps that never answer on their port now fail the deploy instead of going Active. After release, existing HTTP registries must be upgraded with **Redeploy** (agents first).
 
 ## Blockers / Open Decisions
@@ -230,9 +230,9 @@
 - Never run `git push` without explicit user instruction.
 
 ## Next Concrete Action
-1. Review and merge `fix/deploy-git-build-payload-timeout`, then `fix/deploy-git-app-port`, then `fix/registry-zot-tls`, then `fix/deploy-start-command-health` (Squash & Merge, in that order), then cut a patch release (e.g. `v0.0.2`) so `panel.dockhubmesh.tech` picks up the API + hub + agent fixes (agents must be updated too).
-2. After the patch release: update agents on all nodes, click **Redeploy** on existing Managed Zot registries, then re-run the cross-node Git deploy smoke test (build on `oci-efa-x1`, run on `oci-efa-z1`). Next code task: finish `M6B-16` (standalone).
-3. **Resume Prompt for Next Session / Agent:** *"Read `AGENTS.md`, `docs/STATE.md`, `docs/TASKS.md`, then continue with `M6B-16` (standalone install) on `feat/installer-standalone`."*
+1. Review and merge `fix/deploy-git-build-payload-timeout`, then `fix/deploy-git-app-port`, then `fix/registry-zot-tls`, then `fix/deploy-start-command-health`, then `feat/installer-standalone` (Squash & Merge, in that order), then cut a patch release (e.g. `v0.0.2`) so `panel.dockhubmesh.tech` picks up the API + hub + agent fixes (agents must be updated too).
+2. After the patch release: update agents on all nodes, click **Redeploy** on existing Managed Zot registries, then re-run the cross-node Git deploy smoke test (build on `oci-efa-x1`, run on `oci-efa-z1`). Then run the clean-VPS smoke test of `install-manager.sh --standalone` + `enable-mesh` (checklist in ADR-006 / M6B-16).
+3. **Resume Prompt for Next Session / Agent:** *"Read `AGENTS.md`, `docs/STATE.md`, `docs/TASKS.md`, then continue with the patch release and clean-VPS smoke tests (`M6B-10`, `M6B-16`)."*
 
 ## Environment Notes
 - Target runtimes: PHP `8.4`, Node `22`, Go `1.24+`, PostgreSQL `17`, Redis `7` / Valkey `8`, Traefik `v3`.
