@@ -155,6 +155,42 @@ final class InstanceSettingsResolver
     }
 
     /**
+     * Reports whether a host or host:port address points to loopback (127.0.0.0/8, ::1, or localhost).
+     */
+    public function isLoopbackAddress(string $address): bool
+    {
+        $trimmed = trim($address);
+        if ($trimmed === '') {
+            return true;
+        }
+
+        $host = $trimmed;
+        if (str_starts_with($trimmed, '[')) {
+            if (preg_match('/^\[([^\]]+)\](?::\d{1,5})?$/', $trimmed, $m) === 1) {
+                $host = $m[1];
+            }
+        } elseif (substr_count($trimmed, ':') === 1) {
+            $host = explode(':', $trimmed, 2)[0];
+        }
+
+        $host = strtolower(trim($host));
+        if ($host === '' || $host === 'localhost' || $host === '::1') {
+            return true;
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            $long = ip2long($host);
+            if ($long !== false) {
+                $u = (int) sprintf('%u', $long);
+
+                return ($u & 0xFF000000) === 0x7F000000;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Inspects /certs/hub.crt SANs to verify whether the configured hub_mesh_addr IP is covered.
      *
      * @return array{

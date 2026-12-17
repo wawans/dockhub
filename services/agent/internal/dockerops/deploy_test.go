@@ -789,3 +789,53 @@ func TestDeployImageContainerCleansUpFailedCandidateAndPreservesPrevious(t *test
 		t.Fatalf("expected log indicating previous release stays online, got:\n%s", joinedLogs)
 	}
 }
+
+func TestFormatHostPortBindStandaloneBridgeAndMesh(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		bindIP string
+		port   int
+		want   string
+	}{
+		{"172.17.0.1", 8080, "172.17.0.1:0:8080"},
+		{"100.64.0.10", 3000, "100.64.0.10:0:3000"},
+		{"fd7a:115c:a1e0::1", 80, "[fd7a:115c:a1e0::1]:0:80"},
+		{"[fd7a:115c:a1e0::1]", 443, "[fd7a:115c:a1e0::1]:0:443"},
+		{"", 80, "0:80"},
+		{"-evil", 80, "0:80"},
+	}
+
+	for _, tc := range cases {
+		if got := FormatHostPortBind(tc.bindIP, tc.port); got != tc.want {
+			t.Fatalf("FormatHostPortBind(%q, %d) = %q, want %q", tc.bindIP, tc.port, got, tc.want)
+		}
+	}
+
+	args, err := BuildDeployRunArgs(DeployImageSpec{
+		ApplicationID: "app-standalone-1",
+		AppName:       "hello",
+		ImageRef:      "nginx:alpine",
+		ExposedPort:   80,
+		BindIP:        "172.17.0.1",
+	}, "proj-hello-1234", "")
+	if err != nil {
+		t.Fatalf("BuildDeployRunArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-p 172.17.0.1:0:80") {
+		t.Fatalf("expected standalone bridge gateway port bind in args, got: %s", joined)
+	}
+
+	overrideYAML, _ := BuildComposeOverride(ComposeOverrideOptions{
+		ComposeYAML: "services:\n  web:\n    image: nginx:alpine\n    expose:\n      - 8080\n",
+		ProjectName: "proj-hello-1234",
+		AppID:       "app-standalone-1",
+		AppName:     "hello",
+		BindIP:      "172.17.0.1",
+		ExposedPort: 8080,
+	})
+	if !strings.Contains(overrideYAML, `"172.17.0.1:0:8080"`) {
+		t.Fatalf("expected Compose override to bind to Docker bridge gateway 172.17.0.1, got:\n%s", overrideYAML)
+	}
+}

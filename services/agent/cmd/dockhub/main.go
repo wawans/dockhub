@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,7 +52,7 @@ func run() int {
 
 func handleServer(ctx context.Context, args []string) int {
 	if len(args) == 0 {
-		fmt.Println("Usage: dockhub server <init-admin|reset-password|restart|update>")
+		fmt.Println("Usage: dockhub server <init-admin|reset-password|create-enrollment-token|enable-mesh|restart|update>")
 		return 0
 	}
 	switch args[0] {
@@ -58,8 +60,13 @@ func handleServer(ctx context.Context, args []string) int {
 		return runArtisan(ctx, append([]string{"dockhub:init-admin"}, args[1:]...))
 	case "reset-password":
 		return runArtisan(ctx, append([]string{"dockhub:reset-password"}, args[1:]...))
+	case "create-enrollment-token":
+		return runArtisan(ctx, append([]string{"dockhub:create-enrollment-token"}, args[1:]...))
+	case "enable-mesh":
+		return runEnableMesh(ctx, args[1:])
 	case "restart":
-		composeArgs := []string{"compose", "-f", composeFilePath(), "up", "-d", "--force-recreate"}
+		composeArgs := composeBaseArgs()
+		composeArgs = append(composeArgs, "up", "-d", "--force-recreate")
 		if len(args) > 1 && strings.TrimSpace(args[1]) != "" {
 			composeArgs = append(composeArgs, strings.TrimSpace(args[1]))
 		}
@@ -201,7 +208,131 @@ func runSelfUpdate(ctx context.Context, targetVersion string) int {
 		return 1
 	}
 	fmt.Printf("Dockhub Control Plane updated to %s (%s)\n", rep.TargetVersion, strings.Join(rep.Steps, " -> "))
+
+	if updater.IsStandaloneHost(envFile, "", "") {
+		fmt.Println("==> Standalone mode detected: updating local dockhub-agent...")
+		repo := strings.TrimSpace(os.Getenv("DOCKHUB_REPO"))
+		agentRep, agentErr := updater.UpdateLocalAgent(ctx, updater.LocalAgentUpdateOptions{
+			TargetVersion: targetVersion,
+			Repo:          repo,
+			DownloadsDir:  filepath.Join(baseDir, "downloads"),
+		})
+		if agentErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: control plane updated, but local dockhub-agent update failed: %v\n", agentErr)
+			return 1
+		}
+		fmt.Printf("Local dockhub-agent updated to %s (%s, sha256=%s...)\n", agentRep.Version, agentRep.Source, agentRep.SHA256[:12])
+	}
+
 	return 0
+}
+
+func runEnableMesh(ctx context.Context, args []string) int {
+	var (
+		meshIP       string
+		meshProvider string
+		port         = 9443
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--help" || arg == "-h":
+			fmt.Println("Usage: dockhub server enable-mesh --mesh-ip <private-mesh-ip> [--mesh-provider=tailscale|headscale|custom] [--port=9443]")
+			return 0
+		case strings.HasPrefix(arg, "--mesh-ip="):
+			meshIP = strings.TrimPrefix(arg, "--mesh-ip=")
+		case arg == "--mesh-ip" && i+1 < len(args):
+			i++
+			meshIP = args[i]
+		case strings.HasPrefix(arg, "--mesh-provider="):
+			meshProvider = strings.TrimPrefix(arg, "--mesh-provider=")
+		case arg == "--mesh-provider" && i+1 < len(args):
+			i++
+			meshProvider = args[i]
+		case strings.HasPrefix(arg, "--port="):
+			if p, err := strconv.Atoi(strings.TrimPrefix(arg, "--port=")); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		case arg == "--port" && i+1 < len(args):
+			i++
+			if p, err := strconv.Atoi(args[i]); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		default:
+			fmt.Fprintf(os.Stderr, "Unknown flag %q\n", arg)
+			return 1
+		}
+	}
+
+	composeFile := composeFilePath()
+	baseDir := filepath.Dir(composeFile)
+	envFile := filepath.Join(baseDir, ".env")
+	apiService := os.Getenv("DOCKHUB_API_SERVICE")
+	if apiService == "" {
+		apiService = "api"
+	}
+
+	rep, err := updater.EnableMesh(ctx, updater.EnableMeshOptions{
+		MeshIP:       meshIP,
+		MeshProvider: meshProvider,
+		Port:         port,
+		BaseDir:      baseDir,
+		ComposeFile:  composeFile,
+		EnvFile:      envFile,
+		RecreateServices: func(c context.Context) error {
+			cmdArgs := append(composeBaseArgs(), "up", "-d", "--force-recreate", "--wait", "hub", apiService)
+			cmd := exec.CommandContext(c, "docker", cmdArgs...)
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
+			return cmd.Run()
+		},
+		SyncAPI: func(c context.Context, ip, provider string, hubPort int) (string, error) {
+			cmdArgs := append(composeBaseArgs(),
+				"exec", "-T", apiService, "php", "artisan", "dockhub:enable-mesh",
+				"--mesh-ip="+ip,
+				"--mesh-provider="+provider,
+				"--port="+strconv.Itoa(hubPort),
+			)
+			cmd := exec.CommandContext(c, "docker", cmdArgs...)
+			var outBuf, errBuf bytes.Buffer
+			cmd.Stdout = &outBuf
+			cmd.Stderr = &errBuf
+			if runErr := cmd.Run(); runErr != nil {
+				msg := strings.TrimSpace(errBuf.String())
+				if msg == "" {
+					msg = strings.TrimSpace(outBuf.String())
+				}
+				return outBuf.String(), fmt.Errorf("%w: %s", runErr, msg)
+			}
+			return outBuf.String(), nil
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "enable-mesh failed: %v\n", err)
+		return 1
+	}
+
+	fmt.Printf("==> Private mesh enabled on Control Plane (%s)\n", rep.HubAddr)
+	fmt.Printf("    Hub cert re-issued with existing Internal CA (SANs: hub, localhost, 127.0.0.1, %s; serial=%s)\n", rep.MeshIP, rep.CertSerial)
+	fmt.Printf("    Updated %s (CONTROL_PLANE_MESH_IP=%s)\n", envFile, rep.MeshIP)
+	fmt.Println("    Local standalone agent continues connecting over 127.0.0.1:9443 automatically (no re-enrollment needed).")
+	if rep.ComposeWarning != "" {
+		fmt.Fprintf(os.Stderr, "WARNING: %s\n", rep.ComposeWarning)
+	}
+	if rep.APIOutput != "" {
+		fmt.Println(rep.APIOutput)
+	}
+	return 0
+}
+
+func composeBaseArgs() []string {
+	cf := composeFilePath()
+	args := []string{"compose"}
+	envFile := filepath.Join(filepath.Dir(cf), ".env")
+	if _, err := os.Stat(envFile); err == nil {
+		args = append(args, "--env-file", envFile)
+	}
+	return append(args, "-f", cf)
 }
 
 func composeFilePath() string {
@@ -216,7 +347,8 @@ func runArtisan(ctx context.Context, artisanArgs []string) int {
 	if service == "" {
 		service = "api"
 	}
-	cmdArgs := append([]string{"compose", "-f", composeFilePath(), "exec", service, "php", "artisan"}, artisanArgs...)
+	cmdArgs := append(composeBaseArgs(), "exec", service, "php", "artisan")
+	cmdArgs = append(cmdArgs, artisanArgs...)
 	return runDocker(ctx, cmdArgs)
 }
 
@@ -239,6 +371,8 @@ func printUsage() {
 	fmt.Println("  dockhub version")
 	fmt.Println("  dockhub server init-admin")
 	fmt.Println("  dockhub server reset-password [--reset-2fa]")
+	fmt.Println("  dockhub server create-enrollment-token [--roles=runtime,builder] [--control-plane]")
+	fmt.Println("  dockhub server enable-mesh --mesh-ip <ip> [--mesh-provider=tailscale|headscale|custom]")
 	fmt.Println("  dockhub server restart [service]")
 	fmt.Println("  dockhub server update [--version=vX.Y.Z]")
 	fmt.Println("  dockhub traefik restart")

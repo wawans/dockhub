@@ -29,6 +29,7 @@ final class CreateEnrollmentTokenAction
         int $maxConcurrentBuilds,
         bool $reusable = false,
         int $ttlMinutes = 15,
+        bool $isControlPlane = false,
     ): array {
         $plainToken = 'dhenr_'.Str::random(40);
         $record = NodeEnrollmentToken::query()->create([
@@ -37,6 +38,7 @@ final class CreateEnrollmentTokenAction
             'mesh_provider' => $meshProvider,
             'preset_roles' => array_values(array_unique($roles)),
             'preset_max_concurrent_builds' => max(1, min(16, $maxConcurrentBuilds)),
+            'preset_is_control_plane' => $isControlPlane,
             'max_uses' => $reusable ? null : 1,
             'uses_count' => 0,
             'expires_at' => now()->addMinutes(max(5, min(10080, $ttlMinutes))),

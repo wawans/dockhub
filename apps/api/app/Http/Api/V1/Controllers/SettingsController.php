@@ -183,6 +183,7 @@ final class SettingsController extends Controller
             'instance_name' => $effective['instance_name'],
             'panel_url' => $effective['panel_url'],
             'hub_mesh_addr' => $effective['hub_mesh_addr'],
+            'hub_is_loopback' => $resolver->isLoopbackAddress($effective['hub_mesh_addr']),
             'default_mesh_provider' => $effective['default_mesh_provider'],
             'timezone' => $effective['timezone'],
             'sync_traefik_panel_config' => $effective['sync_traefik_panel_config'],

@@ -13,6 +13,8 @@ MESH_PROVIDER="tailscale"
 NODE_NAME="$(hostname -s)"
 PRIVATE_IP=""
 MESH_IFACE=""
+LOCAL_BINARY=""
+ENROLLMENT_FILE=""
 
 for arg in "$@"; do
   case "${arg}" in
@@ -23,6 +25,8 @@ for arg in "$@"; do
     --name=*) NODE_NAME="${arg#*=}" ;;
     --private-ip=*) PRIVATE_IP="${arg#*=}" ;;
     --mesh-iface=*) MESH_IFACE="${arg#*=}" ;;
+    --local-binary=*) LOCAL_BINARY="${arg#*=}" ;;
+    --enrollment-file=*) ENROLLMENT_FILE="${arg#*=}" ;;
   esac
 done
 
@@ -30,7 +34,7 @@ if [[ "${EUID}" -ne 0 ]]; then
   echo "Please run install-agent.sh as root (sudo)." >&2
   exit 1
 fi
-if [[ -z "${TOKEN}" || -z "${API_URL}" ]]; then
+if [[ -z "${API_URL}" || ( -z "${TOKEN}" && -z "${ENROLLMENT_FILE}" ) ]]; then
   echo "Missing required flags: --token=..., --api-url=..." >&2
   exit 1
 fi
@@ -87,14 +91,24 @@ fi
 mkdir -p /etc/dockhub/certs
 chmod 700 /etc/dockhub /etc/dockhub/certs
 
-echo "==> Enrolling worker node '${NODE_NAME}' (${GOARCH}, ip=${PRIVATE_IP}, mesh=${MESH_PROVIDER})..."
-ENROLL_RES="$(curl -fsSL -X POST "${API_URL%/}/api/v1/internal/agent/enroll" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json" \
-  -d "{\"token\":\"${TOKEN}\",\"name\":\"${NODE_NAME}\",\"private_ip\":\"${PRIVATE_IP}\",\"architecture\":\"${GOARCH}\"}")"
+if [[ -n "${ENROLLMENT_FILE}" ]]; then
+  if [[ ! -r "${ENROLLMENT_FILE}" ]]; then
+    echo "ERROR: Cannot read enrollment file: ${ENROLLMENT_FILE}" >&2
+    exit 1
+  fi
+  echo "==> Configuring local node '${NODE_NAME}' (${GOARCH}, ip=${PRIVATE_IP}, mesh=${MESH_PROVIDER})..."
+  cp "${ENROLLMENT_FILE}" /etc/dockhub/agent-enrollment.json
+  chmod 600 /etc/dockhub/agent-enrollment.json
+else
+  echo "==> Enrolling worker node '${NODE_NAME}' (${GOARCH}, ip=${PRIVATE_IP}, mesh=${MESH_PROVIDER})..."
+  ENROLL_RES="$(curl -fsSL -X POST "${API_URL%/}/api/v1/internal/agent/enroll" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json" \
+    -d "{\"token\":\"${TOKEN}\",\"name\":\"${NODE_NAME}\",\"private_ip\":\"${PRIVATE_IP}\",\"architecture\":\"${GOARCH}\"}")"
 
-printf '%s\n' "${ENROLL_RES}" >/etc/dockhub/agent-enrollment.json
-chmod 600 /etc/dockhub/agent-enrollment.json
+  printf '%s\n' "${ENROLL_RES}" >/etc/dockhub/agent-enrollment.json
+  chmod 600 /etc/dockhub/agent-enrollment.json
+fi
 
 MTLS_FLAGS=""
 if command -v python3 >/dev/null 2>&1; then
@@ -148,26 +162,43 @@ EOF
 
 systemctl daemon-reload
 
-BINARY_URL="${API_URL%/}/downloads/dockhub-agent-linux-${GOARCH}"
-CHECKSUM_URL="${BINARY_URL}.sha256"
-echo "==> Downloading dockhub-agent (${GOARCH}) from ${BINARY_URL}..."
-TMP_BIN="$(mktemp /usr/local/bin/.dockhub-agent.XXXXXX)"
-if curl -fsSL "${BINARY_URL}" -o "${TMP_BIN}"; then
-  EXPECTED_SHA="$(curl -fsSL "${CHECKSUM_URL}" 2>/dev/null | awk '{print $1}' | tr '[:upper:]' '[:lower:]' || true)"
-  if [[ -n "${EXPECTED_SHA}" ]]; then
-    ACTUAL_SHA="$(sha256sum "${TMP_BIN}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
-    if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
-      rm -f "${TMP_BIN}"
-      echo "ERROR: SHA-256 mismatch for dockhub-agent-linux-${GOARCH} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
+if [[ -n "${LOCAL_BINARY}" && -r "${LOCAL_BINARY}" ]]; then
+  echo "==> Installing pre-verified dockhub-agent (${GOARCH}) from ${LOCAL_BINARY}..."
+  if [[ -r "${LOCAL_BINARY}.sha256" ]]; then
+    EXPECTED_SHA="$(awk '{print tolower($1); exit}' "${LOCAL_BINARY}.sha256")"
+    ACTUAL_SHA="$(sha256sum "${LOCAL_BINARY}" | awk '{print tolower($1)}')"
+    if [[ -n "${EXPECTED_SHA}" && "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
+      echo "ERROR: SHA-256 mismatch for local binary ${LOCAL_BINARY} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
       exit 1
     fi
     echo "==> Verified SHA-256 (${ACTUAL_SHA:0:12}...)"
   fi
+  TMP_BIN="$(mktemp /usr/local/bin/.dockhub-agent.XXXXXX)"
+  cp "${LOCAL_BINARY}" "${TMP_BIN}"
   chmod 0755 "${TMP_BIN}"
   mv -f "${TMP_BIN}" /usr/local/bin/dockhub-agent
 else
-  rm -f "${TMP_BIN}"
-  echo "==> Warning: Could not download binary from ${BINARY_URL}." >&2
+  BINARY_URL="${API_URL%/}/downloads/dockhub-agent-linux-${GOARCH}"
+  CHECKSUM_URL="${BINARY_URL}.sha256"
+  echo "==> Downloading dockhub-agent (${GOARCH}) from ${BINARY_URL}..."
+  TMP_BIN="$(mktemp /usr/local/bin/.dockhub-agent.XXXXXX)"
+  if curl -fsSL "${BINARY_URL}" -o "${TMP_BIN}"; then
+    EXPECTED_SHA="$(curl -fsSL "${CHECKSUM_URL}" 2>/dev/null | awk '{print $1}' | tr '[:upper:]' '[:lower:]' || true)"
+    if [[ -n "${EXPECTED_SHA}" ]]; then
+      ACTUAL_SHA="$(sha256sum "${TMP_BIN}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+      if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
+        rm -f "${TMP_BIN}"
+        echo "ERROR: SHA-256 mismatch for dockhub-agent-linux-${GOARCH} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
+        exit 1
+      fi
+      echo "==> Verified SHA-256 (${ACTUAL_SHA:0:12}...)"
+    fi
+    chmod 0755 "${TMP_BIN}"
+    mv -f "${TMP_BIN}" /usr/local/bin/dockhub-agent
+  else
+    rm -f "${TMP_BIN}"
+    echo "==> Warning: Could not download binary from ${BINARY_URL}." >&2
+  fi
 fi
 
 if [[ -x /usr/local/bin/dockhub-agent ]]; then

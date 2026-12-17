@@ -11,6 +11,8 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     environment:
       POSTGRES_DB: ${DB_DATABASE:-dockhub}
       POSTGRES_USER: ${DB_USERNAME:-dockhub}
@@ -28,6 +30,8 @@ services:
   redis:
     image: valkey/valkey:8-alpine
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set}"]
     volumes:
       - redis_data:/data
@@ -42,6 +46,8 @@ services:
   api:
     image: ghcr.io/wawans/dockhub-api:${DOCKHUB_VERSION:-latest}
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     env_file:
       - path: /opt/dockhub/.env
         required: true
@@ -72,6 +78,8 @@ services:
   horizon:
     image: ghcr.io/wawans/dockhub-api:${DOCKHUB_VERSION:-latest}
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     command: ["php", "artisan", "horizon"]
     healthcheck:
       disable: true
@@ -93,6 +101,8 @@ services:
   scheduler:
     image: ghcr.io/wawans/dockhub-api:${DOCKHUB_VERSION:-latest}
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     command: ["php", "artisan", "schedule:work"]
     healthcheck:
       disable: true
@@ -112,6 +122,8 @@ services:
   web:
     image: ghcr.io/wawans/dockhub-web:${DOCKHUB_VERSION:-latest}
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     depends_on:
       api:
         condition: service_healthy
@@ -121,6 +133,8 @@ services:
   hub:
     image: ghcr.io/wawans/dockhub-hub:${DOCKHUB_VERSION:-latest}
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     environment:
       HUB_GRPC_ADDR: ":9443"
       HUB_HTTP_ADDR: ":9444"
@@ -131,7 +145,9 @@ services:
       DOCKHUB_HUB_INTERNAL_SECRET: ${DOCKHUB_HUB_INTERNAL_SECRET:?DOCKHUB_HUB_INTERNAL_SECRET must be set}
       DOCKHUB_ALLOWED_ORIGINS: ${DOCKHUB_ALLOWED_ORIGINS:?DOCKHUB_ALLOWED_ORIGINS must be set}
     ports:
-      # Strictly bind Hub gRPC mTLS to the Control Plane private mesh IP (e.g. Tailscale 100.64.x.x)
+      # Keep loopback 127.0.0.1:9443 reachable for a local standalone agent alongside the private mesh IP
+      # (Docker Compose deduplicates identical entries when CONTROL_PLANE_MESH_IP is 127.0.0.1).
+      - "127.0.0.1:9443:9443"
       - "${CONTROL_PLANE_MESH_IP:-127.0.0.1}:9443:9443"
     volumes:
       - /opt/dockhub/certs:/certs:ro
@@ -144,6 +160,8 @@ services:
   traefik:
     image: traefik:v3.3
     restart: unless-stopped
+    labels:
+      dockhub.system: "true"
     env_file:
       - path: /opt/dockhub/traefik/.env.traefik
         required: false

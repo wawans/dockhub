@@ -49,17 +49,33 @@ Dockhub is designed for teams and self-hosters who want a calm, precision-engine
 
 ### 1. Install the Control Plane
 
+**Multi-Node Control Plane (Clean Manager — Recommended for Clusters):**
+
 Run as root on a clean Ubuntu / Debian Linux VPS (Docker Engine & Tailscale/mesh installed):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/wawans/dockhub/v0.0.1/deploy/install-manager.sh | sudo bash
 ```
 
-The interactive wizard generates your Internal CA & mTLS certificates, writes hardened `0600` configs in `/opt/dockhub/`, downloads SHA-256 verified binaries, starts the Control Plane stack, and bootstraps your first Super Admin via masked stdin (**no public `/setup` route**).
+**Single-VPS Standalone Mode (No Mesh VPN Required):**
 
-### 2. Enroll Worker / Builder Servers
+To run the Control Plane and deploy apps on the same VPS right away (4 GB+ RAM recommended), pass `--standalone` (or answer `y` to *"Also run apps on this server?"*, or set `DOCKHUB_STANDALONE=1` for unattended installs):
 
-Open **Infrastructure → Nodes → Add New Server** in your Dockhub dashboard to generate a scoped enrollment command:
+```bash
+curl -fsSL https://raw.githubusercontent.com/wawans/dockhub/v0.0.1/deploy/install-manager.sh | sudo bash -s -- --standalone
+```
+
+The interactive wizard generates your Internal CA & mTLS certificates, writes hardened `0600` configs in `/opt/dockhub/`, downloads SHA-256 verified binaries, starts the Control Plane stack, and bootstraps your first Super Admin via masked stdin (**no public `/setup` route**). In standalone mode it also self-enrolls the local server (`runtime` + `builder`, max 1 concurrent build) over `127.0.0.1:9443`.
+
+### 2. Scale Out & Enroll Worker / Builder Servers
+
+If you started in standalone mode without a mesh VPN, install Tailscale, Headscale, or WireGuard on your Control Plane VPS and enable multi-node mesh with a single non-breaking command (no reinstall needed; your local agent keeps running):
+
+```bash
+sudo dockhub server enable-mesh --mesh-ip <your-private-mesh-ip>
+```
+
+Then open **Infrastructure → Nodes → Add New Server** in your Dockhub dashboard to generate a scoped enrollment command:
 
 ```bash
 curl -fsSL https://<your-panel-domain>/install-agent.sh | sudo bash -s -- \

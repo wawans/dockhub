@@ -220,14 +220,27 @@ func parseKeyPair(certPEM, keyPEM []byte) (*x509.Certificate, *ecdsa.PrivateKey,
 		return nil, nil, fmt.Errorf("parse CA certificate: %w", err)
 	}
 
-	keyBlock, _ := pem.Decode(keyPEM)
-	if keyBlock == nil {
-		return nil, nil, errors.New("invalid CA private key PEM")
-	}
-	key, err := x509.ParseECPrivateKey(keyBlock.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse CA EC private key: %w", err)
+	rest := keyPEM
+	for len(rest) > 0 {
+		var keyBlock *pem.Block
+		keyBlock, rest = pem.Decode(rest)
+		if keyBlock == nil {
+			break
+		}
+		if keyBlock.Type == "EC PARAMETERS" {
+			continue
+		}
+		if ecKey, ecErr := x509.ParseECPrivateKey(keyBlock.Bytes); ecErr == nil {
+			return cert, ecKey, nil
+		}
+		if pkcs8Key, p8Err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); p8Err == nil {
+			if ecKey, ok := pkcs8Key.(*ecdsa.PrivateKey); ok {
+				return cert, ecKey, nil
+			}
+			return nil, nil, errors.New("CA private key is not ECDSA")
+		}
+		return nil, nil, fmt.Errorf("parse CA EC private key: unsupported PEM block %q", keyBlock.Type)
 	}
 
-	return cert, key, nil
+	return nil, nil, errors.New("invalid CA private key PEM")
 }

@@ -353,8 +353,10 @@ YAML;
                         ? trim($ctr->labels['com.docker.compose.service'])
                         : null;
                     if (! $m['loopback']) {
+                        $upstreamIp = $this->resolveUpstreamIp($ctr, $ip, $m['host_ip']);
+
                         return [
-                            'ip' => $ip,
+                            'ip' => $upstreamIp,
                             'host_port' => $m['host_port'],
                             'container_port' => $m['container_port'],
                             'service' => $svcLabel !== '' ? $svcLabel : null,
@@ -398,8 +400,10 @@ YAML;
             $mappings = $this->parseContainerPortMappings($ctr);
             foreach ($mappings as $m) {
                 if (! $m['loopback']) {
+                    $upstreamIp = $this->resolveUpstreamIp($ctr, $ip, $m['host_ip']);
+
                     return [
-                        'ip' => $ip,
+                        'ip' => $upstreamIp,
                         'host_port' => $m['host_port'],
                         'container_port' => $m['container_port'],
                         'service' => $svcLabel !== '' ? $svcLabel : null,
@@ -466,6 +470,27 @@ YAML;
         }
 
         return $out;
+    }
+
+    /**
+     * On a standalone Control Plane node, containers deployed before `enable-mesh` remain bound to
+     * the Docker bridge gateway (e.g. 172.17.0.1) even after Node.private_ip switches to a mesh IP.
+     * Preferring the container's specific non-wildcard host_ip on the control-plane node avoids
+     * instant 502 downtime until those apps are redeployed.
+     */
+    private function resolveUpstreamIp(Container $container, string $nodePrivateIp, string $hostIp): string
+    {
+        if (
+            $container->node !== null
+            && $container->node->is_control_plane
+            && $hostIp !== ''
+            && ! in_array($hostIp, ['0.0.0.0', '::', '127.0.0.1', '::1', 'localhost'], true)
+            && filter_var($hostIp, FILTER_VALIDATE_IP) !== false
+        ) {
+            return $hostIp;
+        }
+
+        return $nodePrivateIp;
     }
 
     /**

@@ -304,6 +304,7 @@ final class NodeController extends Controller
         Request $request,
         WorkspacePermissionResolver $resolver,
         CreateEnrollmentTokenAction $action,
+        InstanceSettingsResolver $settings,
     ): JsonResponse {
         $actor = $this->actor($request);
         $workspace = $resolver->resolveActiveWorkspace($actor, $request->header('X-Workspace-Id'));
@@ -328,10 +329,14 @@ final class NodeController extends Controller
             ttlMinutes: (int) ($validated['ttl_minutes'] ?? 15),
         );
 
+        $hubMeshAddr = $settings->hubMeshAddr();
+
         return response()->json([
             'id' => $created['record']->id,
             'token' => $created['plain_token'],
             'install_command' => $created['install_command'],
+            'hub_mesh_addr' => $hubMeshAddr,
+            'hub_is_loopback' => $settings->isLoopbackAddress($hubMeshAddr),
             'mesh_provider' => $created['record']->mesh_provider,
             'preset_roles' => $created['record']->preset_roles,
             'preset_max_concurrent_builds' => $created['record']->preset_max_concurrent_builds,
@@ -379,7 +384,11 @@ final class NodeController extends Controller
 
         $specs = $node->specs;
 
-        $containersCount = Container::query()->where('node_id', $node->id)->count();
+        $containersCount = Container::query()
+            ->where('node_id', $node->id)
+            ->get()
+            ->reject(static fn (Container $c): bool => $c->isSystem())
+            ->count();
         $agentVersion = is_string($specs['agent_version'] ?? null) ? $specs['agent_version'] : 'v1.0.0-dev';
         $latestRelease = app(InstanceSettingsResolver::class)->latestAgentRelease();
         $latestAgentVersion = $latestRelease !== null ? $latestRelease['version'] : null;
@@ -397,6 +406,7 @@ final class NodeController extends Controller
             'private_ip' => $node->private_ip,
             'public_ip' => $node->public_ip,
             'enable_direct_edge' => $node->enable_direct_edge,
+            'is_control_plane' => (bool) $node->is_control_plane,
             'architecture' => $node->architecture,
             'supports_disk_quota' => $node->supports_disk_quota,
             'disk_cleanup_threshold_pct' => $node->disk_cleanup_threshold_pct,
