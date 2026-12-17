@@ -524,7 +524,8 @@ final class ExecuteDeploymentJob implements ShouldQueue
                 'output_image_tag' => $imageTag,
                 'target_platform' => $targetPlatform,
                 'push_to_registry' => $needsPush,
-                'build_secrets' => $buildSecrets,
+                // Cast to object so an empty set encodes as `{}` (the agent expects a JSON object/map), not `[]`.
+                'build_secrets' => (object) $buildSecrets,
                 'secrets' => $secrets,
                 'registry_auth' => $registryAuth,
             ],

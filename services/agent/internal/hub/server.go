@@ -542,10 +542,7 @@ func (s *Server) HTTPHandler() http.Handler {
 			http.Error(w, "command_id and type are required", http.StatusBadRequest)
 			return
 		}
-		timeout := 15 * time.Second
-		if req.TimeoutSeconds > 0 && req.TimeoutSeconds <= 300 {
-			timeout = time.Duration(req.TimeoutSeconds) * time.Second
-		}
+		timeout := commandTimeout(req.TimeoutSeconds)
 
 		cmdCtx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()

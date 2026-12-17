@@ -327,10 +327,10 @@ func (r *Runner) executeCommand(
 	switch cmd.GetType() {
 	case "docker_object":
 		var req struct {
-			ObjectType string            `json:"object_type"`
-			Action     string            `json:"action"`
-			TargetID   string            `json:"target_id"`
-			Options    map[string]string `json:"options"`
+			ObjectType string    `json:"object_type"`
+			Action     string    `json:"action"`
+			TargetID   string    `json:"target_id"`
+			Options    stringMap `json:"options"`
 		}
 		if err := json.Unmarshal(cmd.GetPayloadJson(), &req); err != nil {
 			return nil, err
@@ -403,15 +403,15 @@ func (r *Runner) executeCommand(
 
 	case "deploy_app":
 		var req struct {
-			DeploymentID   string   `json:"deployment_id"`
-			ApplicationID  string   `json:"application_id"`
-			EnvironmentID  string   `json:"environment_id"`
-			ProjectSlug    string   `json:"project_slug"`
-			AppName        string   `json:"app_name"`
-			AppSlug        string   `json:"app_slug"`
-			ResourcePrefix string   `json:"resource_prefix"`
-			ImageRef       string   `json:"image_ref"`
-			SkipPull       bool     `json:"skip_pull"`
+			DeploymentID   string `json:"deployment_id"`
+			ApplicationID  string `json:"application_id"`
+			EnvironmentID  string `json:"environment_id"`
+			ProjectSlug    string `json:"project_slug"`
+			AppName        string `json:"app_name"`
+			AppSlug        string `json:"app_slug"`
+			ResourcePrefix string `json:"resource_prefix"`
+			ImageRef       string `json:"image_ref"`
+			SkipPull       bool   `json:"skip_pull"`
 			RegistryAuth   *struct {
 				RegistryURL string `json:"registry_url"`
 				Username    string `json:"username"`
@@ -421,10 +421,10 @@ func (r *Runner) executeCommand(
 			BindIP          string   `json:"bind_ip"`
 			HealthCheckPath string   `json:"health_check_path"`
 			EnvLines        []string `json:"env_lines"`
-			Secrets       []string `json:"secrets"`
-			CPUMillicores int32    `json:"cpu_millicores"`
-			MemoryMB      int32    `json:"memory_mb"`
-			PidsLimit     int32    `json:"pids_limit"`
+			Secrets         []string `json:"secrets"`
+			CPUMillicores   int32    `json:"cpu_millicores"`
+			MemoryMB        int32    `json:"memory_mb"`
+			PidsLimit       int32    `json:"pids_limit"`
 		}
 		if err := json.Unmarshal(cmd.GetPayloadJson(), &req); err != nil {
 			return nil, err
@@ -486,21 +486,21 @@ func (r *Runner) executeCommand(
 
 	case "git_build_image":
 		var req struct {
-			DeploymentID       string            `json:"deployment_id"`
-			RepoURL            string            `json:"repo_url"`
-			GitBranch          string            `json:"git_branch"`
-			GitAuthToken       string            `json:"git_auth_token"`
-			GitSSHPrivateKey   string            `json:"git_ssh_private_key"`
-			RootDirectory      string            `json:"root_directory"`
-			UseRepoRootContext bool              `json:"use_repo_root_context"`
-			BuildType          string            `json:"build_type"`
-			PHPRuntime         string            `json:"php_runtime"`
-			DockerfilePath     string            `json:"dockerfile_path"`
-			OutputImageTag     string            `json:"output_image_tag"`
-			TargetPlatform     string            `json:"target_platform"`
-			PushToRegistry     bool              `json:"push_to_registry"`
-			BuildSecrets       map[string]string `json:"build_secrets"`
-			Secrets            []string          `json:"secrets"`
+			DeploymentID       string    `json:"deployment_id"`
+			RepoURL            string    `json:"repo_url"`
+			GitBranch          string    `json:"git_branch"`
+			GitAuthToken       string    `json:"git_auth_token"`
+			GitSSHPrivateKey   string    `json:"git_ssh_private_key"`
+			RootDirectory      string    `json:"root_directory"`
+			UseRepoRootContext bool      `json:"use_repo_root_context"`
+			BuildType          string    `json:"build_type"`
+			PHPRuntime         string    `json:"php_runtime"`
+			DockerfilePath     string    `json:"dockerfile_path"`
+			OutputImageTag     string    `json:"output_image_tag"`
+			TargetPlatform     string    `json:"target_platform"`
+			PushToRegistry     bool      `json:"push_to_registry"`
+			BuildSecrets       stringMap `json:"build_secrets"`
+			Secrets            []string  `json:"secrets"`
 			RegistryAuth       *struct {
 				RegistryURL string `json:"registry_url"`
 				Username    string `json:"username"`
@@ -533,7 +533,7 @@ func (r *Runner) executeCommand(
 			TargetPlatform:     req.TargetPlatform,
 			PushToRegistry:     req.PushToRegistry,
 			RegistryAuth:       regAuth,
-			BuildSecrets:       req.BuildSecrets,
+			BuildSecrets:       map[string]string(req.BuildSecrets),
 			SecretValues:       req.Secrets,
 		}, func(line string) {
 			emitProgress(req.DeploymentID, line)
@@ -548,22 +548,22 @@ func (r *Runner) executeCommand(
 
 	case "compose_deploy":
 		var req struct {
-			DeploymentID     string   `json:"deployment_id"`
-			StackID          string   `json:"stack_id"`
-			ApplicationID    string   `json:"application_id"`
-			EnvironmentID    string   `json:"environment_id"`
-			ProjectSlug      string   `json:"project_slug"`
-			AppName          string   `json:"app_name"`
-			AppSlug          string   `json:"app_slug"`
-			ResourcePrefix   string   `json:"resource_prefix"`
-			Action           string   `json:"action"`
-			ComposeYAML      string   `json:"compose_yaml"`
-			GitRepo          string   `json:"git_repo"`
-			GitBranch        string   `json:"git_branch"`
-			GitAuthToken     string   `json:"git_auth_token"`
-			GitSSHPrivateKey string   `json:"git_ssh_private_key"`
-			RootDirectory    string   `json:"root_directory"`
-			ComposeFilePath  string   `json:"compose_file_path"`
+			DeploymentID            string   `json:"deployment_id"`
+			StackID                 string   `json:"stack_id"`
+			ApplicationID           string   `json:"application_id"`
+			EnvironmentID           string   `json:"environment_id"`
+			ProjectSlug             string   `json:"project_slug"`
+			AppName                 string   `json:"app_name"`
+			AppSlug                 string   `json:"app_slug"`
+			ResourcePrefix          string   `json:"resource_prefix"`
+			Action                  string   `json:"action"`
+			ComposeYAML             string   `json:"compose_yaml"`
+			GitRepo                 string   `json:"git_repo"`
+			GitBranch               string   `json:"git_branch"`
+			GitAuthToken            string   `json:"git_auth_token"`
+			GitSSHPrivateKey        string   `json:"git_ssh_private_key"`
+			RootDirectory           string   `json:"root_directory"`
+			ComposeFilePath         string   `json:"compose_file_path"`
 			ExposedPort             int      `json:"exposed_port"`
 			BindIP                  string   `json:"bind_ip"`
 			HealthCheckPath         string   `json:"health_check_path"`
