@@ -1634,7 +1634,9 @@ func (r *Runtime) waitContainerReady(
 						if ctx.Err() != nil {
 							return ctx.Err()
 						}
-						lastProbeErr = fmt.Sprintf("GET http://%s%s failed: %v", addr, cleanPath, httpErr)
+						if lastProbeErr == "" || !errors.Is(httpErr, context.DeadlineExceeded) || time.Now().Before(deadline) {
+							lastProbeErr = fmt.Sprintf("GET http://%s%s failed: %v", addr, cleanPath, httpErr)
+						}
 					}
 				}
 			} else {
@@ -1650,7 +1652,9 @@ func (r *Runtime) waitContainerReady(
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				lastProbeErr = fmt.Sprintf("TCP connect to %s failed: %v", addr, dialErr)
+				if lastProbeErr == "" || !errors.Is(dialErr, context.DeadlineExceeded) || time.Now().Before(deadline) {
+					lastProbeErr = fmt.Sprintf("TCP connect to %s failed: %v", addr, dialErr)
+				}
 			}
 		}
 
